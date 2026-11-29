@@ -65,6 +65,9 @@ class Musify extends StatefulWidget {
 }
 
 class _MusifyState extends State<Musify> with WidgetsBindingObserver {
+  String? _lastHandledShareText;
+  DateTime _lastHandledShareAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   void changeSettings({
     ThemeMode? newThemeMode,
     Locale? newLocale,
@@ -116,19 +119,7 @@ class _MusifyState extends State<Musify> with WidgetsBindingObserver {
     offlineMode.addListener(_onOfflineModeChanged);
 
     sharingIntentSubscription = ReceiveSharingIntent.getTextStream().listen(
-      (String? value) async {
-        await consumeYoutubeSharedTextIntent(
-          value,
-          audioHandler: audioHandler,
-          onError: (error, stackTrace) {
-            logger.log(
-              'Error while playing shared song:',
-              error: error,
-              stackTrace: stackTrace,
-            );
-          },
-        );
-      },
+      _handleSharedText,
       onError: (err) {
         logger.log('getTextStream error:', error: err);
       },
@@ -150,10 +141,62 @@ class _MusifyState extends State<Musify> with WidgetsBindingObserver {
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_consumeInitialSharedText());
       if (!isFdroidBuild && kReleaseMode && !offlineMode.value) {
         checkAppUpdates();
       }
     });
+  }
+
+  Future<void> _consumeInitialSharedText() async {
+    try {
+      final initialText = await ReceiveSharingIntent.getInitialText();
+      if (!mounted || initialText == null || initialText.trim().isEmpty) {
+        return;
+      }
+      ReceiveSharingIntent.reset();
+      if (NavigationManager.router.routerDelegate.navigatorKey.currentContext ==
+          null) {
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      if (!mounted) return;
+      await _handleSharedText(initialText);
+    } catch (e, stackTrace) {
+      logger.log(
+        'getInitialText error:',
+        error: e,
+        stackTrace: stackTrace,
+      );
+    }
+  }
+
+  Future<void> _handleSharedText(String? value) async {
+    final trimmed = value?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastHandledShareText == trimmed &&
+        now.difference(_lastHandledShareAt) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastHandledShareText = trimmed;
+    _lastHandledShareAt = now;
+
+    await consumeYoutubeSharedTextIntent(
+      trimmed,
+      audioHandler: audioHandler,
+      contextProvider: () =>
+          NavigationManager.router.routerDelegate.navigatorKey.currentContext,
+      onError: (error, stackTrace) {
+        logger.log(
+          'Error while handling shared YouTube link:',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      },
+    );
   }
 
   @override

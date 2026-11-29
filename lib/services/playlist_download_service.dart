@@ -127,6 +127,11 @@ class OfflinePlaylistService {
       return;
     }
 
+    if (!await ensureDownloadAllowedForUi(context)) {
+      return;
+    }
+    if (!context.mounted) return;
+
     // Set up progress tracking
     final progressNotifier = getProgressNotifier(playlistId)
       ..value = DownloadProgress(total: songsList.length);

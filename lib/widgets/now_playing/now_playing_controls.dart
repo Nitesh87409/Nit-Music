@@ -7,15 +7,17 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
+import 'package:musify/screens/car_mode_page.dart';
+import 'package:musify/services/common_services.dart';
 import 'package:musify/services/router_service.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/app_utils.dart';
-import 'package:musify/services/common_services.dart';
 import 'package:musify/utilities/mediaitem.dart';
+import 'package:musify/utilities/playlist_dialogs.dart';
 import 'package:musify/widgets/now_playing/marquee_text_widget.dart';
+import 'package:musify/widgets/now_playing/now_playing_options_menu.dart';
 import 'package:musify/widgets/playback_icon_button.dart';
 import 'package:musify/widgets/position_slider.dart';
-import 'package:musify/utilities/playlist_dialogs.dart';
 
 class NowPlayingControls extends StatelessWidget {
   const NowPlayingControls({
@@ -584,10 +586,12 @@ class PlayerActionButtons extends StatefulWidget {
     super.key,
     required this.audioId,
     required this.metadata,
+    this.onCarModePressed,
   });
 
   final dynamic audioId;
   final MediaItem metadata;
+  final VoidCallback? onCarModePressed;
 
   @override
   State<PlayerActionButtons> createState() => _PlayerActionButtonsState();
@@ -627,6 +631,9 @@ class _PlayerActionButtonsState extends State<PlayerActionButtons> {
 
   Future<void> _toggleOffline() async {
     final originalValue = _songOfflineStatus.value;
+    if (!originalValue && !await ensureDownloadAllowedForUi(context)) {
+      return;
+    }
     _songOfflineStatus.value = !originalValue;
 
     try {
@@ -651,7 +658,55 @@ class _PlayerActionButtonsState extends State<PlayerActionButtons> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.end,
       children: [
-        if (!offlineMode.value)
+        IconButton(
+          icon: Icon(
+            FluentIcons.vehicle_car_24_regular,
+            color: colorScheme.onSurfaceVariant,
+          ),
+          tooltip: 'Car Mode',
+          iconSize: 24,
+          style: IconButton.styleFrom(
+            padding: const EdgeInsets.all(8),
+            minimumSize: const Size(40, 40),
+          ),
+          onPressed:
+              widget.onCarModePressed ??
+              () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const CarModePage(),
+                ),
+              ),
+        ),
+        const SizedBox(width: 8),
+        ListenableBuilder(
+          listenable: Listenable.merge([
+            playbackSpeedNotifier,
+            playbackPitchNotifier,
+          ]),
+          builder: (_, __) {
+            final isCustom =
+                (playbackSpeedNotifier.value - 1.0).abs() > 0.005 ||
+                (playbackPitchNotifier.value - 1.0).abs() > 0.005;
+            return IconButton(
+              icon: Icon(
+                isCustom
+                    ? FluentIcons.top_speed_24_filled
+                    : FluentIcons.top_speed_24_regular,
+                color: isCustom
+                    ? colorScheme.primary
+                    : colorScheme.onSurfaceVariant,
+              ),
+              iconSize: 24,
+              style: IconButton.styleFrom(
+                padding: const EdgeInsets.all(8),
+                minimumSize: const Size(40, 40),
+              ),
+              onPressed: () => showSpeedAndPitchSheet(context),
+            );
+          },
+        ),
+        const SizedBox(width: 8),
+        if (!offlineMode.value) ...[
           IconButton(
             icon: Icon(FluentIcons.album_add_24_regular, color: colorScheme.onSurfaceVariant),
             iconSize: 24,
@@ -663,7 +718,8 @@ class _PlayerActionButtonsState extends State<PlayerActionButtons> {
               showAddToPlaylistDialog(context, song: mediaItemToMap(widget.metadata));
             },
           ),
-        const SizedBox(width: 8),
+          const SizedBox(width: 8),
+        ],
         ValueListenableBuilder<bool>(
           valueListenable: _songOfflineStatus,
           builder: (_, isOffline, __) {

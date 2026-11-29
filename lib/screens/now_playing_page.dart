@@ -6,9 +6,11 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_flip_card/flutter_flip_card.dart';
+import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
 import 'package:musify/utilities/formatter.dart';
 import 'package:musify/utilities/palette_cache.dart';
+import 'package:musify/utilities/playlist_dialogs.dart';
 
 import 'package:musify/widgets/now_playing/now_playing_options_menu.dart';
 import 'package:musify/widgets/now_playing/now_playing_artwork.dart';
@@ -879,6 +881,24 @@ class _UpNextHeaderDelegate extends SliverPersistentHeaderDelegate {
                     ),
                   );
                 },
+              ),
+            ),
+            const SizedBox(width: 6),
+            IconButton(
+              onPressed: () => showSaveQueueAsPlaylistDialog(
+                context,
+                audioHandler.queueMaps,
+              ),
+              icon: Icon(
+                FluentIcons.save_20_regular,
+                size: 18,
+                color: colorScheme.onSurfaceVariant,
+              ),
+              tooltip: context.l10n!.addPlaylist,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+              style: IconButton.styleFrom(
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
             ),
             const SizedBox(width: 6),

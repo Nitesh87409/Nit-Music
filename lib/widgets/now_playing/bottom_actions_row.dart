@@ -103,6 +103,7 @@ class _BottomActionsRowState extends State<BottomActionsRow> {
             onPressed: widget.audioId == null
                 ? null
                 : () => _toggleOffline(
+                    context,
                     _songOfflineStatus,
                     widget.audioId,
                     widget.metadata,
@@ -274,11 +275,15 @@ class _BottomActionsRowState extends State<BottomActionsRow> {
 }
 
 Future<void> _toggleOffline(
+  BuildContext context,
   ValueNotifier<bool> status,
   dynamic audioId,
   MediaItem metadata,
 ) async {
   final originalValue = status.value;
+  if (!originalValue && !await ensureDownloadAllowedForUi(context)) {
+    return;
+  }
   status.value = !originalValue;
 
   try {

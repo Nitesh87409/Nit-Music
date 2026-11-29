@@ -24,6 +24,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
@@ -37,6 +38,7 @@ import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/proxy_manager.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/app_utils.dart';
+import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/utilities/formatter.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
@@ -429,6 +431,12 @@ Future<void> updateSongLikeStatus(
     unawaited(
       addOrUpdateData<List>('user', 'likedSongs', userLikedSongsList.value),
     );
+    if (add &&
+        songToAdd != null &&
+        autoDownloadLikedSongs.value &&
+        !offlineMode.value) {
+      unawaited(makeSongOffline(songToAdd));
+    }
   } catch (e, stackTrace) {
     logger.log(
       'Error updating song like status',
@@ -876,7 +884,68 @@ Future<String?> getSongLyrics(String? artist, String title) async {
   return lyrics.value;
 }
 
+const String downloadNetworkBoth = 'both';
+const String downloadNetworkWifiOnly = 'wifiOnly';
+const String downloadNetworkMobileOnly = 'mobileOnly';
+
+final Set<String> _activeOfflineDownloads = <String>{};
+
+bool isConnectivityAllowedForPreference(
+  String preference,
+  List<ConnectivityResult> results,
+) {
+  final hasWifi =
+      results.contains(ConnectivityResult.wifi) ||
+      results.contains(ConnectivityResult.ethernet);
+  final hasMobile = results.contains(ConnectivityResult.mobile);
+
+  return switch (preference) {
+    downloadNetworkWifiOnly => hasWifi,
+    downloadNetworkMobileOnly => hasMobile && !hasWifi,
+    _ => !results.contains(ConnectivityResult.none) || hasWifi || hasMobile,
+  };
+}
+
+String? downloadNetworkBlockedMessage(String preference) {
+  return switch (preference) {
+    downloadNetworkWifiOnly => 'Downloads are set to Wi-Fi only',
+    downloadNetworkMobileOnly => 'Downloads are set to Mobile Data only',
+    _ => null,
+  };
+}
+
+/// Checks if offline downloads are allowed by [downloadNetworkPreference].
+Future<bool> isDownloadAllowedOnCurrentNetwork({
+  Future<List<ConnectivityResult>> Function()? checkConnectivity,
+  String? preferenceOverride,
+}) async {
+  final pref = preferenceOverride ?? downloadNetworkPreference.value;
+  if (pref == downloadNetworkBoth) return true;
+  try {
+    final results = checkConnectivity != null
+        ? await checkConnectivity()
+        : await Connectivity().checkConnectivity();
+    return isConnectivityAllowedForPreference(pref, results);
+  } catch (e, stackTrace) {
+    logger.log('Connectivity check error', error: e, stackTrace: stackTrace);
+    return true;
+  }
+}
+
+/// Checks download network rules and shows an explanatory toast when blocked.
+Future<bool> ensureDownloadAllowedForUi(BuildContext context) async {
+  if (await isDownloadAllowedOnCurrentNetwork()) return true;
+  if (context.mounted) {
+    final msg = downloadNetworkBlockedMessage(downloadNetworkPreference.value);
+    if (msg != null) {
+      showToast(context, msg);
+    }
+  }
+  return false;
+}
+
 Future<bool> makeSongOffline(dynamic song) async {
+  String? acquiredYtid;
   try {
     final String? ytid = song['ytid'];
 
@@ -892,6 +961,19 @@ Future<bool> makeSongOffline(dynamic song) async {
         return true;
       }
     }
+
+    if (!await isDownloadAllowedOnCurrentNetwork()) {
+      logger.log(
+        'makeSongOffline: blocked by network preference (${downloadNetworkPreference.value})',
+      );
+      return false;
+    }
+
+    if (!_activeOfflineDownloads.add(ytid)) {
+      logger.log('makeSongOffline: download already in progress for $ytid');
+      return false;
+    }
+    acquiredYtid = ytid;
 
     final offlineSong = Map<String, dynamic>.from(song as Map);
 
@@ -995,6 +1077,10 @@ Future<bool> makeSongOffline(dynamic song) async {
   } catch (e, stackTrace) {
     logger.log('Error making song offline', error: e, stackTrace: stackTrace);
     return false;
+  } finally {
+    if (acquiredYtid != null) {
+      _activeOfflineDownloads.remove(acquiredYtid);
+    }
   }
 }
 
