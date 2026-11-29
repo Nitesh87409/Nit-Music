@@ -5,29 +5,8 @@ import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart' show logger;
 import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/utilities/flutter_toast.dart';
-import 'package:musify/utilities/map_utils.dart';
 import 'package:musify/utilities/playlist_image_picker.dart';
 import 'package:musify/widgets/dialog_item.dart';
-
-/// Opens custom playlist creation pre-filled with unique songs from [queueSongs].
-void showSaveQueueAsPlaylistDialog(
-  BuildContext context,
-  List<Map> queueSongs,
-) {
-  final seenYtids = <String>{};
-  final cleanedSongs = <Map<String, dynamic>>[];
-  for (final song in queueSongs) {
-    final ytid = song['ytid']?.toString().trim() ?? '';
-    if (ytid.isEmpty || !seenYtids.add(ytid)) continue;
-    final cleanSong = cloneMap(song)..remove('queueEntryId');
-    cleanedSongs.add(cleanSong);
-  }
-  if (cleanedSongs.isEmpty) {
-    showToast(context, context.l10n!.noSongsInQueue);
-    return;
-  }
-  showCreatePlaylistDialog(context, songsToAdd: cleanedSongs);
-}
 
 void showCreatePlaylistDialog(
   BuildContext context, {
@@ -312,7 +291,7 @@ void showCreatePlaylistDialog(
                       if (!context.mounted) return;
                       Navigator.pop(context);
                     } else if (!isYouTubeMode &&
-                        customPlaylistName.trim().isNotEmpty) {
+                        customPlaylistName.isNotEmpty) {
                       final (result, newPlaylistId) = createCustomPlaylist(
                         customPlaylistName.trim(),
                         imageBase64 ?? imageUrl,

@@ -269,9 +269,6 @@ Future<void> _toggleSongOfflineStatus(
         showToast(context, context.l10n!.songRemovedFromOffline);
       }
     } else {
-      if (!await ensureDownloadAllowedForUi(context)) {
-        return;
-      }
       songDownloadStatus.value = true;
       success = await makeSongOffline(song);
       if (success && context.mounted) {

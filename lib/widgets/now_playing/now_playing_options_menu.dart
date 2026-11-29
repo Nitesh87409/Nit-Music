@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:audio_service/audio_service.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
@@ -10,231 +8,6 @@ import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/utilities/mediaitem.dart';
 import 'package:musify/utilities/playlist_dialogs.dart';
-
-const _speedPitchPresets =
-    <({String label, double speed, double pitch})>[
-      (label: '0.85x Slowed', speed: 0.85, pitch: 0.88),
-      (label: '0.90x Chill', speed: 0.90, pitch: 0.93),
-      (label: '1.0x Normal', speed: 1.00, pitch: 1.00),
-      (label: '1.15x Speed Up', speed: 1.15, pitch: 1.00),
-      (label: '1.25x Nightcore', speed: 1.25, pitch: 1.18),
-    ];
-
-String _formatSpeedPitchMultiplier(double value) =>
-    '${value.toStringAsFixed(2)}x';
-
-/// Opens the live Speed & Pitch presets and sliders bottom sheet over the active player.
-void showSpeedAndPitchSheet(BuildContext context) {
-  final theme = Theme.of(context);
-  final colorScheme = theme.colorScheme;
-
-  showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: Colors.transparent,
-    builder: (sheetContext) {
-      return Theme(
-        data: theme,
-        child: SafeArea(
-          top: false,
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerHigh,
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(24),
-              ),
-            ),
-            child: ListenableBuilder(
-              listenable: Listenable.merge([
-                playbackSpeedNotifier,
-                playbackPitchNotifier,
-              ]),
-              builder: (_, __) {
-                final speed = playbackSpeedNotifier.value;
-                final pitch = playbackPitchNotifier.value;
-                final isCustom =
-                    (speed - 1.0).abs() > 0.005 ||
-                    (pitch - 1.0).abs() > 0.005;
-
-                return SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Center(
-                        child: Container(
-                          width: 40,
-                          height: 4,
-                          margin: const EdgeInsets.only(bottom: 16),
-                          decoration: BoxDecoration(
-                            color: colorScheme.onSurfaceVariant.withValues(
-                              alpha: 0.4,
-                            ),
-                            borderRadius: BorderRadius.circular(2),
-                          ),
-                        ),
-                      ),
-                      Row(
-                        children: [
-                          Icon(
-                            FluentIcons.top_speed_24_filled,
-                            color: colorScheme.primary,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              'Speed & Pitch',
-                              style: TextStyle(
-                                color: colorScheme.onSurface,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          TextButton.icon(
-                            onPressed: isCustom
-                                ? () => unawaited(
-                                    audioHandler.resetSpeedAndPitch(),
-                                  )
-                                : null,
-                            icon: const Icon(
-                              FluentIcons.arrow_reset_24_regular,
-                              size: 18,
-                            ),
-                            label: const Text('Reset'),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: _speedPitchPresets.map((preset) {
-                          final selected =
-                              (speed - preset.speed).abs() < 0.005 &&
-                              (pitch - preset.pitch).abs() < 0.005;
-                          return ChoiceChip(
-                            label: Text(preset.label),
-                            selected: selected,
-                            showCheckmark: false,
-                            selectedColor: colorScheme.primary,
-                            backgroundColor:
-                                colorScheme.surfaceContainerHighest,
-                            labelStyle: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: selected
-                                  ? colorScheme.onPrimary
-                                  : colorScheme.onSurfaceVariant,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            onSelected: (_) {
-                              unawaited(
-                                audioHandler.setSpeedAndPitch(
-                                  speed: preset.speed,
-                                  pitch: preset.pitch,
-                                ),
-                              );
-                            },
-                          );
-                        }).toList(),
-                      ),
-                      const SizedBox(height: 18),
-                      _buildSpeedPitchSlider(
-                        label: 'Speed',
-                        value: speed,
-                        min: 0.5,
-                        max: 2,
-                        divisions: 30,
-                        colorScheme: colorScheme,
-                        onChanged: (value) {
-                          unawaited(
-                            audioHandler.setSpeed(value, persist: false),
-                          );
-                        },
-                        onChangeEnd: (value) {
-                          unawaited(audioHandler.setSpeed(value));
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      _buildSpeedPitchSlider(
-                        label: 'Pitch',
-                        value: pitch,
-                        min: 0.5,
-                        max: 1.5,
-                        divisions: 50,
-                        colorScheme: colorScheme,
-                        onChanged: (value) {
-                          unawaited(
-                            audioHandler.setPitch(value, persist: false),
-                          );
-                        },
-                        onChangeEnd: (value) {
-                          unawaited(audioHandler.setPitch(value));
-                        },
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-          ),
-        ),
-      );
-    },
-  );
-}
-
-Widget _buildSpeedPitchSlider({
-  required String label,
-  required double value,
-  required double min,
-  required double max,
-  required int divisions,
-  required ColorScheme colorScheme,
-  required ValueChanged<double> onChanged,
-  required ValueChanged<double> onChangeEnd,
-}) {
-  final clampedValue = value.clamp(min, max);
-  return Column(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              color: colorScheme.onSurface,
-              fontSize: 14,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          Text(
-            _formatSpeedPitchMultiplier(clampedValue),
-            style: TextStyle(
-              color: colorScheme.primary,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-      Slider(
-        value: clampedValue,
-        min: min,
-        max: max,
-        divisions: divisions,
-        onChanged: onChanged,
-        onChangeEnd: onChangeEnd,
-      ),
-    ],
-  );
-}
 
 class NowPlayingOptionsMenu extends StatefulWidget {
   const NowPlayingOptionsMenu({
@@ -283,9 +56,6 @@ class _NowPlayingOptionsMenuState extends State<NowPlayingOptionsMenu> {
 
   Future<void> _toggleOffline() async {
     final originalValue = _songOfflineStatus.value;
-    if (!originalValue && !await ensureDownloadAllowedForUi(context)) {
-      return;
-    }
     _songOfflineStatus.value = !originalValue;
 
     try {
@@ -558,8 +328,6 @@ class _NowPlayingOptionsMenuState extends State<NowPlayingOptionsMenu> {
           } else {
             _showSleepTimerDialog(context);
           }
-        } else if (value == 2) {
-          showSpeedAndPitchSheet(context);
         }
       },
       itemBuilder: (context) => [
@@ -587,52 +355,6 @@ class _NowPlayingOptionsMenuState extends State<NowPlayingOptionsMenu> {
                     l10n.sleepTimer,
                     style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
                   ),
-                ],
-              );
-            },
-          ),
-        ),
-        PopupMenuItem(
-          value: 2,
-          height: 38,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: ListenableBuilder(
-            listenable: Listenable.merge([
-              playbackSpeedNotifier,
-              playbackPitchNotifier,
-            ]),
-            builder: (_, __) {
-              final speed = playbackSpeedNotifier.value;
-              final pitch = playbackPitchNotifier.value;
-              final isActive =
-                  (speed - 1.0).abs() > 0.005 || (pitch - 1.0).abs() > 0.005;
-              return Row(
-                children: [
-                  Icon(
-                    isActive
-                        ? FluentIcons.top_speed_24_filled
-                        : FluentIcons.top_speed_24_regular,
-                    size: 20,
-                    color: isActive
-                        ? Theme.of(context).colorScheme.primary
-                        : colorScheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 12),
-                  const Text(
-                    'Speed & Pitch',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-                  ),
-                  if (isActive) ...[
-                    const SizedBox(width: 8),
-                    Text(
-                      _formatSpeedPitchMultiplier(speed),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: Theme.of(context).colorScheme.primary,
-                      ),
-                    ),
-                  ],
                 ],
               );
             },

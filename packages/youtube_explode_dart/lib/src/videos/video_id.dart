@@ -12,7 +12,7 @@ abstract class VideoId with _$VideoId {
   static final _shortMatchExp = RegExp(r'youtu\.be/(.*?)(?:\?|&|/|$)');
   static final _embedMatchExp = RegExp(r'youtube\..+?/embed/(.*?)(?:\?|&|/|$)');
   static final _shortsMatchExp =
-      RegExp(r'youtube\..+?/shorts/(.*?)(?:\?|&|/|$)');
+      RegExp(r'youtube\..+/shorts/([A-Za-z0-9-_]+$)');
   static final _liveMatchExp = RegExp(r'youtube\..+?/live/(.*?)(?:\?|&|/|$)');
 
   /// Initializes an instance of [VideoId] with a url or video id.

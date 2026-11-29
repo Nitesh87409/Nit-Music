@@ -98,7 +98,6 @@ class MusifyAudioHandler extends BaseAudioHandler {
   bool _completionEventPending = false;
   bool _completionHandlerLoadStarted = false;
   bool _isLoadingRecommended = false;
-  bool _isPlaylistQueue = false;
   final ValueNotifier<bool> isLoadingMoreUpNext = ValueNotifier<bool>(false);
 
   String? _lastError;
@@ -473,9 +472,6 @@ class MusifyAudioHandler extends BaseAudioHandler {
       // Apply stored shuffle mode to audio player
       await audioPlayer.setShuffleModeEnabled(shuffleNotifier.value);
 
-      // Apply stored playback speed and pitch
-      await _applySavedSpeedAndPitch();
-
       // Initialize equalizer once at startup
       unawaited(_ensureEqualizerConfigured());
 
@@ -735,87 +731,6 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
   }
 
-  Future<void> _applySavedSpeedAndPitch() async {
-    final savedSpeed = playbackSpeedNotifier.value;
-    final savedPitch = playbackPitchNotifier.value;
-    if (savedSpeed != 1.0) {
-      try {
-        await audioPlayer.setSpeed(savedSpeed);
-      } catch (e, stackTrace) {
-        logger.log(
-          'Failed to restore playback speed',
-          error: e,
-          stackTrace: stackTrace,
-        );
-      }
-    }
-    if (savedPitch != 1.0) {
-      try {
-        await audioPlayer.setPitch(savedPitch);
-      } catch (e, stackTrace) {
-        logger.log(
-          'Failed to restore playback pitch',
-          error: e,
-          stackTrace: stackTrace,
-        );
-      }
-    }
-    if (savedSpeed != 1.0 || savedPitch != 1.0) {
-      _updatePlaybackState(force: true);
-    }
-  }
-
-  @override
-  Future<void> setSpeed(double speed, {bool persist = true}) async {
-    final clamped = speed.clamp(0.5, 2.0);
-    playbackSpeedNotifier.value = clamped;
-    if (persist) {
-      unawaited(addOrUpdateData<double>('settings', 'playbackSpeed', clamped));
-    }
-    try {
-      await audioPlayer.setSpeed(clamped);
-      _updatePlaybackState(force: true);
-    } catch (e, stackTrace) {
-      logger.log(
-        'Failed to set playback speed',
-        error: e,
-        stackTrace: stackTrace,
-      );
-    }
-  }
-
-  Future<void> setPitch(double pitch, {bool persist = true}) async {
-    final clamped = pitch.clamp(0.5, 1.5);
-    playbackPitchNotifier.value = clamped;
-    if (persist) {
-      unawaited(addOrUpdateData<double>('settings', 'playbackPitch', clamped));
-    }
-    try {
-      await audioPlayer.setPitch(clamped);
-    } catch (e, stackTrace) {
-      logger.log(
-        'Failed to set playback pitch',
-        error: e,
-        stackTrace: stackTrace,
-      );
-    }
-  }
-
-  Future<void> setSpeedAndPitch({
-    required double speed,
-    required double pitch,
-    bool persist = true,
-  }) async {
-    await Future.wait([
-      setSpeed(speed, persist: persist),
-      setPitch(pitch, persist: persist),
-    ]);
-  }
-
-  Future<void> resetSpeedAndPitch() async {
-    await setSpeedAndPitch(speed: 1, pitch: 1);
-  }
-
   bool _hasSignificantPositionChange(
     Duration currentPosition,
     Duration lastUpdatePosition,
@@ -1044,15 +959,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
       return;
     }
 
-    if (!forceAppend &&
-        repeatNotifier.value == AudioServiceRepeatMode.all &&
-        _queueList.isNotEmpty) {
-      return;
-    }
-
     final initialUpcoming = (_queueList.length - 1) - _currentQueueIndex;
-    final requiredBuffer = _isPlaylistQueue ? 1 : _minUpcomingBuffer;
-    if (!forceAppend && initialUpcoming >= requiredBuffer) {
+    if (!forceAppend && initialUpcoming >= _minUpcomingBuffer) {
       return;
     }
 
@@ -1159,7 +1067,6 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
       if (!insertedAny) return;
 
-      _isPlaylistQueue = false;
       if (_currentQueueIndex < 0) {
         _currentQueueIndex = 0;
       }
@@ -1287,6 +1194,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
     int? startIndex,
   }) async {
     try {
+      final manuallyAddedSongs = replace ? _getUnplayedManualSongs() : <Map>[];
       if (replace) {
         _queueList.clear();
         _originalQueueList.clear();
@@ -1294,7 +1202,6 @@ class MusifyAudioHandler extends BaseAudioHandler {
         _currentLoadingIndex = -1;
         _currentLoadingTransitionId = -1;
         _resetPreloadingState();
-        _isPlaylistQueue = songs.length > 1;
         shuffleNotifier.value = false;
         unawaited(Hive.box('settings').put('shuffleEnabled', false));
         await audioPlayer.setShuffleModeEnabled(false);
@@ -1305,15 +1212,21 @@ class MusifyAudioHandler extends BaseAudioHandler {
       for (var i = 0; i < songs.length; i++) {
         final song = songs[i];
         if (song['ytid'] != null && song['ytid'].toString().isNotEmpty) {
-          final queueSong = _queueEntryIds.createSong(song)
-            ..remove('isManuallyAdded')
-            ..remove('isAutoPicked');
-          _queueList.add(queueSong);
+          _queueList.add(_queueEntryIds.createSong(song));
 
           if (replace && startIndex == i) {
             targetQueueIndex = _queueList.length - 1;
           }
         }
+      }
+
+      if (replace && manuallyAddedSongs.isNotEmpty) {
+        // Always insert after the starting song index
+        final insertIndex = (targetQueueIndex ?? 0) + 1;
+        final safeInsertIndex = insertIndex > _queueList.length
+            ? _queueList.length
+            : insertIndex;
+        _queueList.insertAll(safeInsertIndex, manuallyAddedSongs);
       }
 
       _hydrateQueueEntryIds();
@@ -1476,7 +1389,6 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
       _queueList.clear();
       _originalQueueList.clear();
-      _isPlaylistQueue = false;
 
       if (currentSong != null) {
         _queueList.add(currentSong);
@@ -1736,7 +1648,6 @@ class MusifyAudioHandler extends BaseAudioHandler {
   }
 
   Stream<List<Map>> get queueAsMapStream => _queueMapStream.stream;
-  List<Map> get queueMaps => List<Map>.unmodifiable(_queueList);
   int get currentQueueIndex => _currentQueueIndex;
   Map? get currentSong =>
       _currentQueueIndex >= 0 && _currentQueueIndex < _queueList.length
