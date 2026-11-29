@@ -63,6 +63,25 @@ final audioQualitySetting = ValueNotifier<String>(
   Hive.box('settings').get('audioQuality', defaultValue: 'high'),
 );
 
+String _readDownloadNetworkPreference() {
+  final raw = Hive.box(
+    'settings',
+  ).get('downloadNetworkPreference', defaultValue: 'both');
+  if (raw == 'wifiOnly' || raw == 'mobileOnly' || raw == 'both') {
+    return raw as String;
+  }
+  return 'both';
+}
+
+final downloadNetworkPreference = ValueNotifier<String>(
+  _readDownloadNetworkPreference(),
+);
+
+final autoDownloadLikedSongs = ValueNotifier<bool>(
+  Hive.box('settings').get('autoDownloadLikedSongs', defaultValue: true)
+      as bool,
+);
+
 List<double> _readEqualizerGains() {
   final raw = Hive.box(
     'settings',
@@ -80,6 +99,30 @@ final equalizerEnabled = ValueNotifier<bool>(
 );
 
 final equalizerBandGains = ValueNotifier<List<double>>(_readEqualizerGains());
+
+double _readClampedDouble(
+  String key, {
+  required double defaultValue,
+  required double min,
+  required double max,
+}) {
+  final raw = Hive.box('settings').get(key, defaultValue: defaultValue);
+  if (raw is num) {
+    final value = raw.toDouble();
+    if (value.isFinite) {
+      return value.clamp(min, max);
+    }
+  }
+  return defaultValue;
+}
+
+final playbackSpeedNotifier = ValueNotifier<double>(
+  _readClampedDouble('playbackSpeed', defaultValue: 1, min: 0.5, max: 2),
+);
+
+final playbackPitchNotifier = ValueNotifier<double>(
+  _readClampedDouble('playbackPitch', defaultValue: 1, min: 0.5, max: 1.5),
+);
 
 Locale languageSetting = getLocaleFromLanguageCode(
   Hive.box('settings').get('languageCode', defaultValue: 'en') as String,

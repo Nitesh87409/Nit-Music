@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
 import 'package:musify/utilities/formatter.dart';
+import 'package:musify/utilities/playlist_dialogs.dart';
 import 'package:musify/widgets/confirmation_dialog.dart';
 import 'package:musify/widgets/no_artwork_cube.dart';
 
@@ -187,7 +188,16 @@ class _QueueWidgetState extends State<QueueWidget> {
               ],
             ),
           ),
-          if (_queue.isNotEmpty)
+          if (_queue.isNotEmpty) ...[
+            IconButton.filledTonal(
+              onPressed: () => showSaveQueueAsPlaylistDialog(context, _queue),
+              icon: const Icon(FluentIcons.save_20_regular, size: 18),
+              tooltip: context.l10n!.addPlaylist,
+              style: IconButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+            const SizedBox(width: 8),
             FilledButton.tonalIcon(
               onPressed: () => _confirmClearQueue(context),
               icon: const Icon(FluentIcons.dismiss_24_regular, size: 18),
@@ -200,6 +210,7 @@ class _QueueWidgetState extends State<QueueWidget> {
                 visualDensity: VisualDensity.compact,
               ),
             ),
+          ],
         ],
       ),
     );

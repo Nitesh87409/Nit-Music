@@ -200,6 +200,33 @@ class SettingsPage extends StatelessWidget {
                 );
               },
             ),
+            ValueListenableBuilder<String>(
+              valueListenable: downloadNetworkPreference,
+              builder: (_, pref, __) {
+                return ModernSettingsTile(
+                  title: 'Download Network',
+                  icon: FluentIcons.cloud_arrow_down_24_regular,
+                  subtitle: _downloadNetworkLabel(pref),
+                  onTap: () => _showDownloadNetworkPicker(context),
+                );
+              },
+            ),
+            ValueListenableBuilder<bool>(
+              valueListenable: autoDownloadLikedSongs,
+              builder: (_, value, __) {
+                return ModernSettingsTile(
+                  title: 'Auto-download Liked Songs',
+                  icon: FluentIcons.heart_24_regular,
+                  subtitle:
+                      'Automatically save liked songs for offline playback',
+                  trailing: ModernSwitch(
+                    value: value,
+                    onChanged: (enabled) =>
+                        _toggleAutoDownloadLikedSongs(context, enabled),
+                  ),
+                );
+              },
+            ),
             ValueListenableBuilder<bool>(
               valueListenable: shakeToSkipEnabled,
               builder: (_, enabled, __) {
@@ -604,6 +631,68 @@ class SettingsPage extends StatelessWidget {
         },
       ),
     );
+  }
+
+  String _downloadNetworkLabel(String pref) {
+    return switch (pref) {
+      downloadNetworkWifiOnly => 'Wi-Fi Only',
+      downloadNetworkMobileOnly => 'Mobile Data Only',
+      _ => 'Wi-Fi & Mobile Data',
+    };
+  }
+
+  void _showDownloadNetworkPicker(BuildContext context) {
+    const options = [
+      (
+        value: downloadNetworkBoth,
+        label: 'Wi-Fi & Mobile Data',
+        icon: FluentIcons.cloud_arrow_down_24_regular,
+      ),
+      (
+        value: downloadNetworkWifiOnly,
+        label: 'Wi-Fi Only',
+        icon: FluentIcons.wifi_1_24_regular,
+      ),
+      (
+        value: downloadNetworkMobileOnly,
+        label: 'Mobile Data Only',
+        icon: FluentIcons.cellular_data_1_24_regular,
+      ),
+    ];
+
+    showCustomBottomSheet(
+      context,
+      ListView.builder(
+        shrinkWrap: true,
+        physics: const BouncingScrollPhysics(),
+        padding: commonListViewBottomPadding,
+        itemCount: options.length,
+        itemBuilder: (sheetContext, index) {
+          final option = options[index];
+          return BottomSheetBar(
+            option.label,
+            () {
+              addOrUpdateData<String>(
+                'settings',
+                'downloadNetworkPreference',
+                option.value,
+              );
+              downloadNetworkPreference.value = option.value;
+              showToast(sheetContext, sheetContext.l10n!.settingChangedMsg);
+              Navigator.pop(sheetContext);
+            },
+            downloadNetworkPreference.value == option.value,
+            icon: option.icon,
+          );
+        },
+      ),
+    );
+  }
+
+  void _toggleAutoDownloadLikedSongs(BuildContext context, bool value) {
+    addOrUpdateData<bool>('settings', 'autoDownloadLikedSongs', value);
+    autoDownloadLikedSongs.value = value;
+    showToast(context, context.l10n!.settingChangedMsg);
   }
 
   void _toggleSystemColor(BuildContext context, bool value) {

@@ -56,19 +56,14 @@ List<Map<String, dynamic>> asMapList(dynamic value) {
   return value.whereType<Map>().map(Map<String, dynamic>.from).toList();
 }
 
-/// Validates if a URL is a YouTube playlist URL
+/// Validates if a URL or shared text contains a YouTube playlist URL.
 bool isYoutubePlaylistUrl(String url) {
   return _youtubePlaylistRegExp.hasMatch(url);
 }
 
-/// Extracts the playlist ID from a YouTube playlist URL
+/// Extracts the playlist ID from a YouTube playlist URL or shared text.
 String? extractYoutubePlaylistId(String url) {
-  if (!isYoutubePlaylistUrl(url)) {
-    return null;
-  }
-
-  final match = _youtubePlaylistIdRegExp.firstMatch(url);
-  return match?.group(1);
+  return _youtubePlaylistRegExp.firstMatch(url)?.group(1);
 }
 
 double getResponsiveTitleFontSize(Size size) {
@@ -90,10 +85,9 @@ double getResponsiveArtistFontSize(Size size) {
 }
 
 final RegExp _youtubePlaylistRegExp = RegExp(
-  r'^(https?:\/\/)?(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\/.*(list=([a-zA-Z0-9_-]+)).*$',
+  r'(?:https?:\/\/|(?:^|\s))(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\/\S*?[?&]list=([a-zA-Z0-9_-]+)',
+  caseSensitive: false,
 );
-
-final RegExp _youtubePlaylistIdRegExp = RegExp('[&?]list=([a-zA-Z0-9_-]+)');
 
 bool isSponsorshipAnnouncementUrl(String url) {
   final host = Uri.tryParse(url)?.host.toLowerCase();
