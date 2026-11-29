@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:musify/services/auth_service.dart';
 import 'package:musify/services/router_service.dart';
+import 'package:musify/utilities/app_utils.dart';
 import 'package:musify/utilities/flutter_toast.dart';
 
 class LoginPage extends StatefulWidget {
@@ -33,9 +34,8 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   void _sendOtp() {
-    final rawPhone = _phoneController.text.trim();
-    final cleanPhone = rawPhone.replaceAll(RegExp(r'\D'), '');
-    if (cleanPhone.length < 10) {
+    final phone = _phoneController.text.trim();
+    if (!isValidTenDigitMobile(phone)) {
       showToast(context, 'Please enter a valid 10-digit mobile number');
       return;
     }
@@ -47,7 +47,7 @@ class _LoginPageState extends State<LoginPage> {
 
     // Trigger Firebase Phone Auth in background if real SMS is configured
     AuthService.instance.sendPhoneOtp(
-      phoneNumber: rawPhone,
+      phoneNumber: phone,
       onCodeSent: (verId) {
         if (mounted) setState(() => _verificationId = verId);
       },
@@ -56,6 +56,12 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _verifyOtp() async {
+    final phone = _phoneController.text.trim();
+    if (!isValidTenDigitMobile(phone)) {
+      showToast(context, 'Please enter a valid 10-digit mobile number');
+      return;
+    }
+
     final otp = _otpController.text.trim();
     if (otp.isEmpty) {
       showToast(context, 'Please enter OTP (use 0000)');
@@ -65,7 +71,7 @@ class _LoginPageState extends State<LoginPage> {
     setState(() => _loading = true);
     try {
       final success = await AuthService.instance.signInWithPhone(
-        phoneNumber: _phoneController.text.trim(),
+        phoneNumber: phone,
         otp: otp,
         verificationId: _verificationId,
       );
@@ -113,6 +119,7 @@ class _LoginPageState extends State<LoginPage> {
       required Widget prefixIcon,
     }) {
       return InputDecoration(
+        counterText: '',
         prefixIcon: prefixIcon,
         hintText: hintText,
         hintStyle: TextStyle(
@@ -272,6 +279,8 @@ class _LoginPageState extends State<LoginPage> {
                         TextField(
                           controller: _phoneController,
                           keyboardType: TextInputType.phone,
+                          inputFormatters: tenDigitMobileInputFormatters,
+                          maxLength: 10,
                           style: TextStyle(
                             color: colorScheme.onSurface,
                             fontSize: 15.5,

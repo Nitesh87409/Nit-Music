@@ -19,8 +19,9 @@
  *     please visit: https://github.com/gokadzev/Musify
  */
 
-import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:musify/constants/app_constants.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
@@ -92,6 +93,26 @@ final RegExp _youtubePlaylistRegExp = RegExp(
 bool isSponsorshipAnnouncementUrl(String url) {
   final host = Uri.tryParse(url)?.host.toLowerCase();
   return host != null && (host == 'ko-fi.com' || host.endsWith('.ko-fi.com'));
+}
+
+final RegExp _tenDigitMobileRegExp = RegExp(r'^[0-9]{10}$');
+
+/// Input formatters restricting mobile number fields to 10 ASCII digits.
+final List<TextInputFormatter> tenDigitMobileInputFormatters = [
+  FilteringTextInputFormatter.digitsOnly,
+  LengthLimitingTextInputFormatter(10),
+];
+
+/// Returns true only when [input] (trimmed) is an exact 10-digit mobile number.
+bool isValidTenDigitMobile(String input) {
+  return _tenDigitMobileRegExp.hasMatch(input.trim());
+}
+
+/// Formats a valid 10-digit mobile number as `+91<digits>`, or `null` if invalid.
+String? normalizeTenDigitMobileToE164(String input) {
+  final trimmed = input.trim();
+  if (!isValidTenDigitMobile(trimmed)) return null;
+  return '+91$trimmed';
 }
 
 /// Formats a [monthKey] (e.g. "2026-06") into a locale-aware month label

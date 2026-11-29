@@ -3,14 +3,15 @@ import 'package:musify/main.dart';
 import 'package:musify/models/position_data.dart';
 import 'package:musify/utilities/formatter.dart';
 
-PositionData _positionData = PositionData(
-  Duration.zero,
-  Duration.zero,
-  Duration.zero,
-);
-
 class PositionSlider extends StatefulWidget {
-  const PositionSlider({super.key});
+  const PositionSlider({
+    super.key,
+    this.positionDataStream,
+    this.onSeek,
+  });
+
+  final Stream<PositionData>? positionDataStream;
+  final Future<void> Function(Duration)? onSeek;
 
   @override
   State<PositionSlider> createState() => _PositionSliderState();
@@ -23,19 +24,19 @@ class _PositionSliderState extends State<PositionSlider> {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<PositionData>(
-      stream: audioHandler.positionDataStream,
+      stream: widget.positionDataStream ?? audioHandler.positionDataStream,
       builder: (context, snapshot) {
-        if (snapshot.data != null && snapshot.data!.position.inSeconds > 0) {
-          _positionData = snapshot.data!;
-        }
+        final positionData =
+            snapshot.data ??
+            PositionData(Duration.zero, Duration.zero, Duration.zero);
 
-        final maxDuration = _positionData.duration.inSeconds > 0
-            ? _positionData.duration.inSeconds.toDouble()
+        final maxDuration = positionData.duration.inSeconds > 0
+            ? positionData.duration.inSeconds.toDouble()
             : 1.0;
 
         final currentValue = _isDragging
             ? _dragValue
-            : _positionData.position.inSeconds.toDouble();
+            : positionData.position.inSeconds.toDouble();
 
         return Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -59,7 +60,9 @@ class _PositionSliderState extends State<PositionSlider> {
                   });
                 },
                 onChangeEnd: (value) {
-                  audioHandler.seek(Duration(seconds: value.toInt()));
+                  (widget.onSeek ?? audioHandler.seek)(
+                    Duration(seconds: value.toInt()),
+                  );
                   setState(() {
                     _isDragging = false;
                   });
@@ -69,7 +72,7 @@ class _PositionSliderState extends State<PositionSlider> {
                     formatDuration(value.toInt()),
               ),
             ),
-            _buildPositionRow(context, _positionData),
+            _buildPositionRow(context, positionData),
           ],
         );
       },

@@ -112,9 +112,17 @@ Future<StreamManifest?> _fetchStreamManifest(String songId) async {
     return ProxyManager().getSongManifest(songId).timeout(_manifestTimeout);
   }
 
-  return ytClient.videos.streams
-      .getManifest(songId, ytClients: customClients)
-      .timeout(_manifestTimeout);
+  try {
+    return await ytClient.videos.streams
+        .getManifest(songId, ytClients: customClients, requireWatchPage: false)
+        .timeout(_manifestTimeout);
+  } on TimeoutException {
+    rethrow;
+  } catch (_) {
+    return ytClient.videos.streams
+        .getManifest(songId, ytClients: customClients)
+        .timeout(_manifestTimeout);
+  }
 }
 
 /// Returns a cached song URL if present and still valid.
@@ -154,7 +162,10 @@ Future<String?> _getCachedSongUrl(
 /// Checks if a cached URL still responds successfully.
 Future<bool> _validateCachedUrl(String cachedUrl) async {
   try {
-    final response = await http.head(Uri.parse(cachedUrl));
+    final headers = customClients.isNotEmpty
+        ? clientRequestHeaders(customClients.first)
+        : null;
+    final response = await http.head(Uri.parse(cachedUrl), headers: headers);
     return response.statusCode >= 200 && response.statusCode < 300;
   } catch (_) {
     return false;

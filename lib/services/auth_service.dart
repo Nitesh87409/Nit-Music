@@ -12,6 +12,7 @@ import 'package:musify/services/playlists_manager.dart'
     show reloadPlaylistLibraryStateFromStorage;
 import 'package:musify/services/router_service.dart';
 import 'package:musify/services/sync_service.dart';
+import 'package:musify/utilities/app_utils.dart';
 
 class AuthService {
   AuthService._();
@@ -77,12 +78,9 @@ class AuthService {
     required String otp,
     String? verificationId,
   }) async {
-    final cleanPhone = phoneNumber.replaceAll(RegExp(r'\D'), '');
-    if (cleanPhone.length < 10) return false;
-
-    final formattedPhone = cleanPhone.length > 10
-        ? '+$cleanPhone'
-        : '+91$cleanPhone';
+    final cleanPhone = phoneNumber.trim();
+    final formattedPhone = normalizeTenDigitMobileToE164(cleanPhone);
+    if (formattedPhone == null) return false;
 
     // Testing OTP bypass (0000 or 000000)
     if (otp == '0000' || otp == '000000') {
@@ -160,10 +158,11 @@ class AuthService {
     required Function(String error) onError,
   }) async {
     try {
-      final cleanPhone = phoneNumber.replaceAll(RegExp(r'\D'), '');
-      final formattedPhone = cleanPhone.length > 10
-          ? '+$cleanPhone'
-          : '+91$cleanPhone';
+      final formattedPhone = normalizeTenDigitMobileToE164(phoneNumber);
+      if (formattedPhone == null) {
+        onError('Please enter a valid 10-digit mobile number');
+        return null;
+      }
 
       await _auth.verifyPhoneNumber(
         phoneNumber: formattedPhone,
