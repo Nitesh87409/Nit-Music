@@ -29,6 +29,7 @@ class PlaylistBar extends StatelessWidget {
     this.onPressed,
     this.onDelete,
     this.cubeIcon = FluentIcons.text_bullet_list_24_filled,
+    this.menuIcon,
     this.showBuildActions = true,
     this.isAlbum = false,
     this.isCard = false,
@@ -42,6 +43,7 @@ class PlaylistBar extends StatelessWidget {
   final VoidCallback? onPressed;
   final VoidCallback? onDelete;
   final IconData cubeIcon;
+  final IconData? menuIcon;
   final bool? isAlbum;
   final bool showBuildActions;
   final bool isCard;
@@ -189,6 +191,7 @@ class PlaylistBar extends StatelessWidget {
 
   Widget _buildOverflowMenu(BuildContext context, ColorScheme colorScheme) {
     return OverflowMenuButton<String>(
+      icon: menuIcon,
       onSelected: (String value) {
         switch (value) {
           case 'like':

@@ -3,11 +3,56 @@ import 'package:flutter/material.dart';
 import 'package:musify/constants/app_constants.dart';
 import 'package:musify/constants/version.dart';
 import 'package:musify/extensions/l10n.dart';
-
+import 'package:musify/main.dart';
+import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/widgets/mini_player_bottom_space.dart';
 
-class AboutPage extends StatelessWidget {
-  const AboutPage({super.key});
+class AboutPage extends StatefulWidget {
+  const AboutPage({
+    super.key,
+    this.copyLogsOverride,
+    this.showToastOverride,
+  });
+
+  final Future<String> Function(BuildContext context)? copyLogsOverride;
+  final void Function(BuildContext context, String message)? showToastOverride;
+
+  @override
+  State<AboutPage> createState() => _AboutPageState();
+}
+
+class _AboutPageState extends State<AboutPage> {
+  static const int _requiredVersionTaps = 7;
+  static const Duration _tapResetWindow = Duration(seconds: 2);
+
+  int _versionTapCount = 0;
+  DateTime? _lastVersionTapAt;
+
+  Future<void> _handleVersionTap() async {
+    final now = DateTime.now();
+    if (_lastVersionTapAt == null ||
+        now.difference(_lastVersionTapAt!) > _tapResetWindow) {
+      _versionTapCount = 1;
+    } else {
+      _versionTapCount++;
+    }
+    _lastVersionTapAt = now;
+
+    if (_versionTapCount < _requiredVersionTaps) {
+      return;
+    }
+
+    _versionTapCount = 0;
+    _lastVersionTapAt = null;
+
+    final copyLogs = widget.copyLogsOverride ?? logger.copyLogs;
+    final toast = widget.showToastOverride ?? showToast;
+    final message = await copyLogs(context);
+    if (!mounted) {
+      return;
+    }
+    toast(context, message);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -42,24 +87,28 @@ class AboutPage extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.secondaryContainer,
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Text(
-                      'v$appVersion',
-                      style: TextStyle(
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.onSecondaryContainer,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.2,
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _handleVersionTap,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(24),
+                      ),
+                      child: Text(
+                        'v$appVersion',
+                        style: TextStyle(
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.onSecondaryContainer,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.2,
+                        ),
                       ),
                     ),
                   ),

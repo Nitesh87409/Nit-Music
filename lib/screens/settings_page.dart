@@ -31,6 +31,10 @@ import 'package:firebase_auth/firebase_auth.dart';
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
 
+  static const bool _showToolsSection = bool.fromEnvironment(
+    'SHOW_SETTINGS_TOOLS',
+  );
+
   @override
   Widget build(BuildContext context) {
     final primaryColor = Theme.of(context).colorScheme.primary;
@@ -336,7 +340,7 @@ class SettingsPage extends StatelessWidget {
           },
         ),
 
-        _buildToolsSection(context),
+        if (_showToolsSection) _buildToolsSection(context),
       ],
     );
   }
@@ -482,11 +486,6 @@ class SettingsPage extends StatelessWidget {
       title: context.l10n!.others,
       icon: FluentIcons.more_circle_24_filled,
       children: [
-        ModernSettingsTile(
-          title: '${context.l10n!.copyLogs} (${logger.getLogCount()})',
-          icon: FluentIcons.error_circle_24_regular,
-          onTap: () async => showToast(context, await logger.copyLogs(context)),
-        ),
         ModernSettingsTile(
           title: context.l10n!.about,
           icon: FluentIcons.book_information_24_regular,

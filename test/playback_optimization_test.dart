@@ -233,4 +233,233 @@ void main() {
       expect(computeSmoothHardwareVolumeMultiplier(1, 0), 1.0);
     });
   });
+
+  group('Queue 25-30 upcoming song autofill helpers', () {
+    test('shouldRefillUpcomingQueue triggers below 25 regardless of playlist origin', () {
+      expect(
+        shouldRefillUpcomingQueue(
+          queueLength: 1,
+          currentIndex: 0,
+          isOffline: false,
+          autoPlayEnabled: true,
+          repeatAll: false,
+        ),
+        isTrue,
+      );
+
+      // 3-song Liked/playlist queue at index 0 has only 2 upcoming -> must refill!
+      expect(
+        shouldRefillUpcomingQueue(
+          queueLength: 3,
+          currentIndex: 0,
+          isOffline: false,
+          autoPlayEnabled: true,
+          repeatAll: false,
+        ),
+        isTrue,
+      );
+
+      // Exactly 25 upcoming tracks -> buffered enough.
+      expect(
+        shouldRefillUpcomingQueue(
+          queueLength: 26,
+          currentIndex: 0,
+          isOffline: false,
+          autoPlayEnabled: true,
+          repeatAll: false,
+        ),
+        isFalse,
+      );
+
+      // At index 5 out of 26 -> only 20 upcoming remain (< 25) -> refills!
+      expect(
+        shouldRefillUpcomingQueue(
+          queueLength: 26,
+          currentIndex: 5,
+          isOffline: false,
+          autoPlayEnabled: true,
+          repeatAll: false,
+        ),
+        isTrue,
+      );
+
+      // Respects offline, repeatAll, and autoPlay disabled unless forceAppend.
+      expect(
+        shouldRefillUpcomingQueue(
+          queueLength: 2,
+          currentIndex: 0,
+          isOffline: true,
+          autoPlayEnabled: true,
+          repeatAll: false,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldRefillUpcomingQueue(
+          queueLength: 2,
+          currentIndex: 0,
+          isOffline: false,
+          autoPlayEnabled: true,
+          repeatAll: true,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldRefillUpcomingQueue(
+          queueLength: 2,
+          currentIndex: 0,
+          isOffline: false,
+          autoPlayEnabled: false,
+          repeatAll: false,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldRefillUpcomingQueue(
+          queueLength: 30,
+          currentIndex: 0,
+          isOffline: false,
+          autoPlayEnabled: true,
+          repeatAll: false,
+          forceAppend: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('selectNextQueueSeedYtid chains across current and newest untried tail tracks', () {
+      final queue = <Map>[
+        {'ytid': 'a'},
+        {'ytid': 'b'},
+        {'ytid': 'c'},
+      ];
+      final tried = <String>{};
+
+      final first = selectNextQueueSeedYtid(
+        queueList: queue,
+        currentIndex: 0,
+        triedSeedYtIds: tried,
+      );
+      expect(first, 'a');
+      tried.add(first!);
+
+      final second = selectNextQueueSeedYtid(
+        queueList: queue,
+        currentIndex: 0,
+        triedSeedYtIds: tried,
+        preferTail: true,
+      );
+      expect(second, 'c');
+      tried.add(second!);
+
+      final third = selectNextQueueSeedYtid(
+        queueList: queue,
+        currentIndex: 0,
+        triedSeedYtIds: tried,
+        preferTail: true,
+      );
+      expect(third, 'b');
+      tried.add(third!);
+
+      expect(
+        selectNextQueueSeedYtid(
+          queueList: queue,
+          currentIndex: 0,
+          triedSeedYtIds: tried,
+          preferTail: true,
+        ),
+        isNull,
+      );
+    });
+
+    test('filterUniqueQueueCandidates deduplicates existing queue and caps batch', () {
+      final existing = <Map>[
+        {'ytid': 's1'},
+        {'ytid': 's2'},
+      ];
+      final candidates = [
+        {'ytid': 's2'},
+        {'ytid': 's3'},
+        {'ytid': 's3'},
+        {'ytid': 's4'},
+        {'ytid': ''},
+        {'ytid': 's5'},
+      ];
+
+      final filtered = filterUniqueQueueCandidates(
+        candidates,
+        existing,
+        maxCount: 2,
+      );
+      expect(filtered.map((s) => s['ytid']).toList(), ['s3', 's4']);
+    });
+  });
+
+  group('shouldRefreshPausedAudioOnResume', () {
+    test('never interrupts active playback regardless of idle time', () {
+      expect(
+        shouldRefreshPausedAudioOnResume(
+          isPlaying: true,
+          hasAudioSource: true,
+          isStuckBuffering: false,
+          idleDuration: const Duration(hours: 2),
+        ),
+        isFalse,
+      );
+      expect(
+        shouldRefreshPausedAudioOnResume(
+          isPlaying: true,
+          hasAudioSource: true,
+          isStuckBuffering: true,
+          idleDuration: const Duration(hours: 2),
+        ),
+        isFalse,
+      );
+    });
+
+    test('ignores empty audioSource even after long background idle', () {
+      expect(
+        shouldRefreshPausedAudioOnResume(
+          isPlaying: false,
+          hasAudioSource: false,
+          isStuckBuffering: true,
+          idleDuration: const Duration(minutes: 10),
+        ),
+        isFalse,
+      );
+    });
+
+    test('refreshes immediately when paused player is stuck buffering/loading', () {
+      expect(
+        shouldRefreshPausedAudioOnResume(
+          isPlaying: false,
+          hasAudioSource: true,
+          isStuckBuffering: true,
+          idleDuration: const Duration(seconds: 5),
+        ),
+        isTrue,
+      );
+    });
+
+    test('refreshes paused source once idle duration crosses threshold', () {
+      expect(
+        shouldRefreshPausedAudioOnResume(
+          isPlaying: false,
+          hasAudioSource: true,
+          isStuckBuffering: false,
+          idleDuration: const Duration(seconds: 45),
+        ),
+        isFalse,
+      );
+      expect(
+        shouldRefreshPausedAudioOnResume(
+          isPlaying: false,
+          hasAudioSource: true,
+          isStuckBuffering: false,
+          idleDuration: const Duration(seconds: 90),
+        ),
+        isTrue,
+      );
+    });
+  });
 }

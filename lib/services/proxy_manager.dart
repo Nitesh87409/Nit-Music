@@ -52,7 +52,7 @@ class ProxyManager {
   // Singleton
   factory ProxyManager() => _instance;
   ProxyManager._internal() {
-    _defaultYt = YoutubeExplode();
+    _defaultYt = _createDirectYoutubeClient();
     _sharedYt = _defaultYt;
     if (useProxy.value) {
       unawaited(_initSharedProxyClient());
@@ -80,12 +80,62 @@ class ProxyManager {
 
   static final ProxyManager _instance = ProxyManager._internal();
 
-  /// Default non-proxy YoutubeExplode instance (long-lived)
-  late final YoutubeExplode _defaultYt;
+  /// Default non-proxy YoutubeExplode instance (replaceable on resume/reset)
+  late YoutubeExplode _defaultYt;
+  _ProxyResources? _defaultResources;
 
   /// Currently active shared YoutubeExplode - either [_defaultYt] or a
   /// proxy-backed client. Use [getClientSync] to access.
   YoutubeExplode? _sharedYt;
+
+  YoutubeExplode _createDirectYoutubeClient() {
+    final httpClient = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10)
+      ..idleTimeout = const Duration(seconds: 5);
+    final ioClient = IOClient(httpClient);
+    _defaultResources = _ProxyResources(httpClient, ioClient);
+    return YoutubeExplode(httpClient: YoutubeHttpClient(ioClient));
+  }
+
+  /// Replaces the direct [YoutubeExplode] client and its underlying HTTP socket
+  /// pool so stale keep-alive connections from background sleep are discarded.
+  void resetDirectClient() {
+    final wasUsingDefault =
+        _sharedYt == null || identical(_sharedYt, _defaultYt);
+    final previousYt = _defaultYt;
+    final previousResources = _defaultResources;
+
+    _defaultResources = null;
+    _defaultYt = _createDirectYoutubeClient();
+    if (wasUsingDefault) {
+      _sharedYt = _defaultYt;
+    }
+
+    try {
+      previousYt.close();
+    } catch (_) {}
+    previousResources?.close();
+  }
+
+  /// Refreshes network clients after returning from idle background so dead
+  /// sockets do not stall playback or API requests.
+  void resetConnectionsOnResume() {
+    resetDirectClient();
+    if (!useProxy.value) {
+      return;
+    }
+
+    final generation = ++_proxySettingsGeneration;
+    if (_sharedYt != null && !identical(_sharedYt, _defaultYt)) {
+      try {
+        _sharedYt?.close();
+      } catch (_) {}
+      _sharedYt = _defaultYt;
+    }
+    _sharedProxyAddress = null;
+    _closeAllProxyResources();
+    unawaited(_initializeForGeneration(generation));
+  }
 
   Future<void>? _fetchingProxiesFuture;
   Completer<void>? _initializationCompletion;
@@ -828,4 +878,4 @@ class ProxyManager {
   }
 }
 
-final ytClient = ProxyManager().getClientSync();
+YoutubeExplode get ytClient => ProxyManager().getClientSync();

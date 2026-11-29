@@ -381,3 +381,101 @@ double computeSmoothHardwareVolumeMultiplier(int index, int maxIndex) {
       .clamp(minStepTwoGain, 1.0);
 }
 
+const int defaultMinUpcomingQueueCount = 25;
+
+/// Returns whether the Up Next queue should fetch more recommended songs
+/// to keep at least [minUpcoming] tracks ahead of [currentIndex].
+bool shouldRefillUpcomingQueue({
+  required int queueLength,
+  required int currentIndex,
+  required bool isOffline,
+  required bool autoPlayEnabled,
+  required bool repeatAll,
+  bool forceAppend = false,
+  int minUpcoming = defaultMinUpcomingQueueCount,
+}) {
+  if (isOffline || queueLength <= 0) return false;
+  if (forceAppend) return true;
+  if (!autoPlayEnabled || repeatAll) return false;
+  final clampedIndex = currentIndex.clamp(0, queueLength - 1);
+  final upcomingCount = (queueLength - 1) - clampedIndex;
+  return upcomingCount < minUpcoming;
+}
+
+/// Picks the next untried `ytid` from [queueList] to seed recommendations.
+String? selectNextQueueSeedYtid({
+  required List<Map> queueList,
+  required int currentIndex,
+  required Set<String> triedSeedYtIds,
+  bool preferTail = false,
+}) {
+  if (queueList.isEmpty) return null;
+
+  if (!preferTail && currentIndex >= 0 && currentIndex < queueList.length) {
+    final currentYtid = queueList[currentIndex]['ytid']?.toString().trim();
+    if (currentYtid != null &&
+        currentYtid.isNotEmpty &&
+        !triedSeedYtIds.contains(currentYtid)) {
+      return currentYtid;
+    }
+  }
+
+  for (var i = queueList.length - 1; i >= 0; i--) {
+    final ytid = queueList[i]['ytid']?.toString().trim();
+    if (ytid != null &&
+        ytid.isNotEmpty &&
+        !triedSeedYtIds.contains(ytid)) {
+      return ytid;
+    }
+  }
+  return null;
+}
+
+/// Filters [candidates] to unique valid tracks not already in [existingQueue].
+List<Map> filterUniqueQueueCandidates(
+  Iterable<dynamic> candidates,
+  Iterable<dynamic> existingQueue, {
+  int? maxCount,
+}) {
+  final seenYtIds = <String>{};
+  for (final song in existingQueue) {
+    if (song is Map) {
+      final ytid = song['ytid']?.toString().trim();
+      if (ytid != null && ytid.isNotEmpty) {
+        seenYtIds.add(ytid);
+      }
+    }
+  }
+
+  final unique = <Map>[];
+  for (final candidate in candidates) {
+    if (maxCount != null && unique.length >= maxCount) break;
+    if (candidate is! Map) continue;
+    final ytid = candidate['ytid']?.toString().trim();
+    if (ytid == null || ytid.isEmpty) continue;
+    if (seenYtIds.add(ytid)) {
+      unique.add(candidate);
+    }
+  }
+  return unique;
+}
+
+/// Default idle duration after which a paused player's remote audio source is
+/// treated as stale when returning from the background.
+const Duration defaultStalePausedAudioIdleDuration = Duration(seconds: 90);
+
+/// Returns true when resuming from background should drop a paused or stuck
+/// player source so the next Play action resolves fresh URLs cleanly.
+bool shouldRefreshPausedAudioOnResume({
+  required bool isPlaying,
+  required bool hasAudioSource,
+  required bool isStuckBuffering,
+  required Duration idleDuration,
+  Duration staleIdleThreshold = defaultStalePausedAudioIdleDuration,
+}) {
+  if (isPlaying || !hasAudioSource) return false;
+  if (isStuckBuffering) return true;
+  return idleDuration >= staleIdleThreshold;
+}
+
+
