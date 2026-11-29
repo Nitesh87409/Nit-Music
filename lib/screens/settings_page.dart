@@ -19,6 +19,7 @@ import 'package:musify/services/auth_service.dart';
 import 'package:musify/services/sync_service.dart';
 import 'package:musify/theme/app_colors.dart';
 import 'package:musify/theme/app_themes.dart';
+import 'package:musify/utilities/app_utils.dart';
 import 'package:musify/utilities/flutter_bottom_sheet.dart';
 import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/widgets/bottom_sheet_bar.dart';
@@ -29,6 +30,10 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
+
+  static const bool _showToolsSection = bool.fromEnvironment(
+    'SHOW_SETTINGS_TOOLS',
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -335,7 +340,7 @@ class SettingsPage extends StatelessWidget {
           },
         ),
 
-        _buildToolsSection(context),
+        if (_showToolsSection) _buildToolsSection(context),
       ],
     );
   }
@@ -481,11 +486,6 @@ class SettingsPage extends StatelessWidget {
       title: context.l10n!.others,
       icon: FluentIcons.more_circle_24_filled,
       children: [
-        ModernSettingsTile(
-          title: '${context.l10n!.copyLogs} (${logger.getLogCount()})',
-          icon: FluentIcons.error_circle_24_regular,
-          onTap: () async => showToast(context, await logger.copyLogs(context)),
-        ),
         ModernSettingsTile(
           title: context.l10n!.about,
           icon: FluentIcons.book_information_24_regular,
@@ -982,9 +982,8 @@ class _AccountSignInTileState extends State<_AccountSignInTile> {
   }
 
   void _sendOtp() {
-    final rawPhone = _phoneController.text.trim();
-    final cleanPhone = rawPhone.replaceAll(RegExp(r'\D'), '');
-    if (cleanPhone.length < 10) {
+    final phone = _phoneController.text.trim();
+    if (!isValidTenDigitMobile(phone)) {
       showToast(context, 'Please enter a valid 10-digit mobile number');
       return;
     }
@@ -996,7 +995,7 @@ class _AccountSignInTileState extends State<_AccountSignInTile> {
 
     // Also trigger Firebase Phone Auth in background
     AuthService.instance.sendPhoneOtp(
-      phoneNumber: rawPhone,
+      phoneNumber: phone,
       onCodeSent: (verId) {
         if (mounted) setState(() => _verificationId = verId);
       },
@@ -1005,6 +1004,12 @@ class _AccountSignInTileState extends State<_AccountSignInTile> {
   }
 
   Future<void> _verifyOtp() async {
+    final phone = _phoneController.text.trim();
+    if (!isValidTenDigitMobile(phone)) {
+      showToast(context, 'Please enter a valid 10-digit mobile number');
+      return;
+    }
+
     final otp = _otpController.text.trim();
     if (otp.isEmpty) {
       showToast(context, 'Please enter OTP (use 0000)');
@@ -1014,7 +1019,7 @@ class _AccountSignInTileState extends State<_AccountSignInTile> {
     setState(() => _loading = true);
     try {
       final success = await AuthService.instance.signInWithPhone(
-        phoneNumber: _phoneController.text.trim(),
+        phoneNumber: phone,
         otp: otp,
         verificationId: _verificationId,
       );
@@ -1092,7 +1097,10 @@ class _AccountSignInTileState extends State<_AccountSignInTile> {
             TextField(
               controller: _phoneController,
               keyboardType: TextInputType.phone,
+              inputFormatters: tenDigitMobileInputFormatters,
+              maxLength: 10,
               decoration: InputDecoration(
+                counterText: '',
                 prefixIcon: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
                   child: Text(

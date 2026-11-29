@@ -12,12 +12,14 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/localization/app_localizations.dart';
 import 'package:musify/services/audio_service.dart';
+import 'package:musify/services/common_services.dart';
 import 'package:musify/services/data_manager.dart';
 import 'package:musify/services/io_service.dart';
 import 'package:musify/services/listening_stats_service.dart';
 import 'package:musify/services/logger_service.dart';
 import 'package:musify/services/playlist_sharing.dart';
 import 'package:musify/services/playlists_manager.dart';
+import 'package:musify/services/proxy_manager.dart';
 import 'package:musify/services/router_service.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/services/shake_service.dart';
@@ -65,8 +67,11 @@ class Musify extends StatefulWidget {
 }
 
 class _MusifyState extends State<Musify> with WidgetsBindingObserver {
+  static const Duration _resumeRefreshIdleThreshold = Duration(seconds: 30);
+
   String? _lastHandledShareText;
   DateTime _lastHandledShareAt = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime? _backgroundedAt;
 
   void changeSettings({
     ThemeMode? newThemeMode,
@@ -202,6 +207,21 @@ class _MusifyState extends State<Musify> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
+    if (state == AppLifecycleState.resumed) {
+      final pausedAt = _backgroundedAt;
+      _backgroundedAt = null;
+      if (pausedAt != null) {
+        final idleDuration = DateTime.now().difference(pausedAt);
+        if (idleDuration >= _resumeRefreshIdleThreshold &&
+            !audioHandler.audioPlayer.playing) {
+          ProxyManager().resetConnectionsOnResume();
+          clearVolatileStreamCaches();
+          unawaited(audioHandler.handleAppResumed(idleDuration));
+        }
+      }
+      return;
+    }
+
     // Persist listening stats when the app leaves the foreground. This is the
     // reliable moment to snapshot and flush: unlike widget dispose, these
     // callbacks are delivered before the OS suspends or terminates the process.
@@ -209,6 +229,10 @@ class _MusifyState extends State<Musify> with WidgetsBindingObserver {
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.hidden) {
+        _backgroundedAt ??= DateTime.now();
+      }
       audioHandler.persistPlaybackState();
       listeningStatsService.recordListeningSessionProgress(
         wasPlaying: audioHandler.audioPlayer.playing,

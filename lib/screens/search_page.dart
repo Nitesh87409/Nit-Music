@@ -58,6 +58,30 @@ const List<Map<String, String>> _moodChips = [
   {'label': 'Bollywood', 'query': 'bollywood hits'},
 ];
 
+/// Interleaves 1 then 2 playlists after every [chunkSize] songs for search `'All'`.
+List<({bool isPlaylist, int index})> buildInterleavedSongPlaylistOrder({
+  required int songCount,
+  required int playlistCount,
+  int chunkSize = 4,
+}) {
+  final items = <({bool isPlaylist, int index})>[];
+  var nextPlaylist = 0;
+  var batch = 0;
+
+  for (var i = 0; i < songCount; i++) {
+    items.add((isPlaylist: false, index: i));
+    if ((i + 1) % chunkSize == 0 && nextPlaylist < playlistCount) {
+      final takeCount = batch.isEven ? 1 : 2;
+      for (var j = 0; j < takeCount && nextPlaylist < playlistCount; j++) {
+        items.add((isPlaylist: true, index: nextPlaylist));
+        nextPlaylist++;
+      }
+      batch++;
+    }
+  }
+  return items;
+}
+
 class _SearchPageState extends State<SearchPage> {
   final TextEditingController _searchBar = TextEditingController();
   final FocusNode _inputNode = FocusNode();
@@ -738,8 +762,28 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
+  Widget _buildSearchPlaylistItem(
+    dynamic playlist, {
+    required Key key,
+    required BorderRadius borderRadius,
+  }) {
+    return PlaylistBar(
+      key: key,
+      playlist['title'],
+      playlistId: playlist['ytid'],
+      playlistArtwork: playlist['image'],
+      cubeIcon: FluentIcons.apps_list_24_filled,
+      menuIcon: FluentIcons.text_bullet_list_24_regular,
+      borderRadius: borderRadius,
+    );
+  }
+
   Widget _buildSearchResults(BuildContext context, Color primaryColor) {
     final widgets = <Widget>[];
+    final playlistsCount = _playlistsSearchResult.length > maxSongsInList
+        ? maxSongsInList
+        : _playlistsSearchResult.length;
+    var nextPlaylistIndex = 0;
 
     // Artists section
     if (_artistsSearchResult.isNotEmpty && (_activeFilter == 'All' || _activeFilter == 'Artists')) {
@@ -786,23 +830,41 @@ class _SearchPageState extends State<SearchPage> {
       );
 
       final songsCount = _songsSearchResult.length;
+      final interleavedItems = buildInterleavedSongPlaylistOrder(
+        songCount: songsCount,
+        playlistCount: _activeFilter == 'All' ? playlistsCount : 0,
+      );
 
-      for (var index = 0; index < songsCount; index++) {
-        final song = _songsSearchResult[index];
-        widgets.add(
-          SongBar(
-            song,
-            true,
-            key: listItemKey('search_song', index, song),
-            showMusicDuration: true,
-            backgroundColor: Colors.transparent,
-            borderRadius: BorderRadius.zero,
-            barPadding: const EdgeInsetsDirectional.symmetric(
-              vertical: 8,
-              horizontal: 4,
+      for (final item in interleavedItems) {
+        if (item.isPlaylist) {
+          final playlist = _playlistsSearchResult[item.index];
+          if (item.index >= nextPlaylistIndex) {
+            nextPlaylistIndex = item.index + 1;
+          }
+          widgets.add(
+            _buildSearchPlaylistItem(
+              playlist,
+              key: listItemKey('search_song_playlist', item.index, playlist),
+              borderRadius: BorderRadius.zero,
             ),
-          ),
-        );
+          );
+        } else {
+          final song = _songsSearchResult[item.index];
+          widgets.add(
+            SongBar(
+              song,
+              true,
+              key: listItemKey('search_song', item.index, song),
+              showMusicDuration: true,
+              backgroundColor: Colors.transparent,
+              borderRadius: BorderRadius.zero,
+              barPadding: const EdgeInsetsDirectional.symmetric(
+                vertical: 8,
+                horizontal: 4,
+              ),
+            ),
+          );
+        }
       }
       
       if ((_activeFilter == 'Songs' || _activeFilter == 'All') && _isLoadingMoreSongs) {
@@ -858,36 +920,36 @@ class _SearchPageState extends State<SearchPage> {
 
     // Playlists section
     if (_playlistsSearchResult.isNotEmpty && (_activeFilter == 'All' || _activeFilter == 'Playlists')) {
-      widgets.add(
-        SectionTitle(
-          context.l10n!.playlists,
-          primaryColor,
-          icon: FluentIcons.text_bullet_list_24_filled,
-        ),
-      );
-
-      final playlistsCount = _playlistsSearchResult.length > maxSongsInList
-          ? maxSongsInList
-          : _playlistsSearchResult.length;
-
-      for (var index = 0; index < playlistsCount; index++) {
-        final playlist = _playlistsSearchResult[index];
-        final isLast = index == playlistsCount - 1;
-        final borderRadius = getItemBorderRadius(index, playlistsCount);
-
+      final playlistStartIndex = _activeFilter == 'All' ? nextPlaylistIndex : 0;
+      final remainingPlaylistsCount = playlistsCount - playlistStartIndex;
+      if (remainingPlaylistsCount > 0) {
         widgets.add(
-          Padding(
-            padding: isLast ? commonListViewBottomPadding : EdgeInsets.zero,
-            child: PlaylistBar(
-              key: listItemKey('search_playlist', index, playlist),
-              playlist['title'],
-              playlistId: playlist['ytid'],
-              playlistArtwork: playlist['image'],
-              cubeIcon: FluentIcons.apps_list_24_filled,
-              borderRadius: borderRadius,
-            ),
+          SectionTitle(
+            context.l10n!.playlists,
+            primaryColor,
+            icon: FluentIcons.text_bullet_list_24_filled,
           ),
         );
+
+        for (var index = playlistStartIndex; index < playlistsCount; index++) {
+          final playlist = _playlistsSearchResult[index];
+          final isLast = index == playlistsCount - 1;
+          final borderRadius = getItemBorderRadius(
+            index - playlistStartIndex,
+            remainingPlaylistsCount,
+          );
+
+          widgets.add(
+            Padding(
+              padding: isLast ? commonListViewBottomPadding : EdgeInsets.zero,
+              child: _buildSearchPlaylistItem(
+                playlist,
+                key: listItemKey('search_playlist', index, playlist),
+                borderRadius: borderRadius,
+              ),
+            ),
+          );
+        }
       }
     }
 

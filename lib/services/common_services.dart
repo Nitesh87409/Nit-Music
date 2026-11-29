@@ -103,8 +103,18 @@ void reloadSongLibraryStateFromStorage() {
 }
 
 // Timeouts and durations used across manifest fetching and cache validation.
-const Duration _manifestTimeout = Duration(seconds: 30);
+const Duration _manifestTimeout = Duration(seconds: 15);
 const Duration _cacheValidationDuration = Duration(hours: 1);
+const Duration _cachedUrlHeadTimeout = Duration(seconds: 5);
+
+DateTime? _lastVolatileStreamResetAt;
+
+/// Clears volatile in-memory stream metadata and marks cached URLs older than
+/// now for fast validation on next use (e.g. after returning from idle background).
+void clearVolatileStreamCaches() {
+  _selectedAudioStreams.clear();
+  _lastVolatileStreamResetAt = DateTime.now();
+}
 
 /// Fetches a stream manifest for a song, honoring proxy settings.
 Future<StreamManifest?> _fetchStreamManifest(String songId) async {
@@ -112,9 +122,25 @@ Future<StreamManifest?> _fetchStreamManifest(String songId) async {
     return ProxyManager().getSongManifest(songId).timeout(_manifestTimeout);
   }
 
-  return ytClient.videos.streams
-      .getManifest(songId, ytClients: customClients)
-      .timeout(_manifestTimeout);
+  try {
+    return await ytClient.videos.streams
+        .getManifest(songId, ytClients: customClients, requireWatchPage: false)
+        .timeout(_manifestTimeout);
+  } catch (e) {
+    ProxyManager().resetDirectClient();
+    if (e is TimeoutException) {
+      return ytClient.videos.streams
+          .getManifest(
+            songId,
+            ytClients: customClients,
+            requireWatchPage: false,
+          )
+          .timeout(_manifestTimeout);
+    }
+    return ytClient.videos.streams
+        .getManifest(songId, ytClients: customClients)
+        .timeout(_manifestTimeout);
+  }
 }
 
 /// Returns a cached song URL if present and still valid.
@@ -135,8 +161,11 @@ Future<String?> _getCachedSongUrl(
   final cacheBox = await Hive.openBox('cache');
   final cacheDate = cacheBox.get('${cacheKey}_date') as DateTime?;
   final now = DateTime.now();
+  final resetAt = _lastVolatileStreamResetAt;
   final isOld =
-      cacheDate != null && now.difference(cacheDate) > _cacheValidationDuration;
+      cacheDate != null &&
+      (now.difference(cacheDate) > _cacheValidationDuration ||
+          (resetAt != null && cacheDate.isBefore(resetAt)));
 
   if (!isOld) {
     return cachedUrl;
@@ -154,7 +183,12 @@ Future<String?> _getCachedSongUrl(
 /// Checks if a cached URL still responds successfully.
 Future<bool> _validateCachedUrl(String cachedUrl) async {
   try {
-    final response = await http.head(Uri.parse(cachedUrl));
+    final headers = customClients.isNotEmpty
+        ? clientRequestHeaders(customClients.first)
+        : null;
+    final response = await http
+        .head(Uri.parse(cachedUrl), headers: headers)
+        .timeout(_cachedUrlHeadTimeout);
     return response.statusCode >= 200 && response.statusCode < 300;
   } catch (_) {
     return false;

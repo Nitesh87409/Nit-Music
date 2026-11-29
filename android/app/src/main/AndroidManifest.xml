@@ -40,9 +40,9 @@
         android:usesCleartextTraffic="true"
         tools:replace="android:extractNativeLibs">
 
-        <!-- AudioServiceActivity -->
+        <!-- MainActivity (extends AudioServiceActivity) -->
         <activity
-            android:name="com.ryanheise.audioservice.AudioServiceActivity"
+            android:name="com.gokadzev.musify.MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:allowCrossUidActivitySwitchFromBelow="false"
