@@ -25,8 +25,8 @@ import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/foundation.dart';
-import 'package:go_router/go_router.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
 import 'package:musify/services/common_services.dart';
@@ -343,6 +343,7 @@ class SongBar extends StatefulWidget {
 }
 
 class _SongBarState extends State<SongBar> {
+  static const Duration _tapDebounceDuration = Duration(milliseconds: 300);
   static const likeStatusToIconMapper = {
     true: FluentIcons.heart_off_24_regular,
     false: FluentIcons.heart_24_regular,
@@ -356,6 +357,7 @@ class _SongBarState extends State<SongBar> {
   late final String? _artworkPath;
   late final String _lowResImageUrl;
   late final String _ytid;
+  DateTime? _lastTapAt;
 
   @override
   void initState() {
@@ -521,6 +523,13 @@ class _SongBarState extends State<SongBar> {
   }
 
   void _handleSongTap() {
+    final now = DateTime.now();
+    if (_lastTapAt != null &&
+        now.difference(_lastTapAt!) < _tapDebounceDuration) {
+      return;
+    }
+    _lastTapAt = now;
+
     if (widget.onPlay != null) {
       widget.onPlay!();
       return;

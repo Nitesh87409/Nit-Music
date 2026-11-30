@@ -113,34 +113,85 @@ DateTime? _lastVolatileStreamResetAt;
 /// now for fast validation on next use (e.g. after returning from idle background).
 void clearVolatileStreamCaches() {
   _selectedAudioStreams.clear();
+  _resolvedStreamHeaders.clear();
   _lastVolatileStreamResetAt = DateTime.now();
 }
 
-/// Fetches a stream manifest for a song, honoring proxy settings.
+Future<StreamManifest?> _fetchManifestForClients(
+  String songId, {
+  List<YoutubeApiClient>? clients,
+  bool requireWatchPage = true,
+}) {
+  return ytClient.videos.streams
+      .getManifest(
+        songId,
+        ytClients: clients,
+        requireWatchPage: requireWatchPage,
+      )
+      .timeout(_manifestTimeout);
+}
+
+/// Fetches a stream manifest for a song, honoring proxy settings and falling back cleanly.
 Future<StreamManifest?> _fetchStreamManifest(String songId) async {
   if (useProxy.value) {
     return ProxyManager().getSongManifest(songId).timeout(_manifestTimeout);
   }
 
-  try {
-    return await ytClient.videos.streams
-        .getManifest(songId, ytClients: customClients, requireWatchPage: false)
-        .timeout(_manifestTimeout);
-  } catch (e) {
-    ProxyManager().resetDirectClient();
-    if (e is TimeoutException) {
-      return ytClient.videos.streams
-          .getManifest(
-            songId,
-            ytClients: customClients,
-            requireWatchPage: false,
-          )
-          .timeout(_manifestTimeout);
+  final primaryClient = customClients.isNotEmpty
+      ? customClients.first
+      : YoutubeApiClient.visionOs;
+  final attempts = <({
+    List<YoutubeApiClient>? clients,
+    bool requireWatchPage,
+    YoutubeApiClient headerClient,
+  })>[
+    (
+      clients: customClients,
+      requireWatchPage: false,
+      headerClient: primaryClient,
+    ),
+    (
+      clients: customClients,
+      requireWatchPage: true,
+      headerClient: primaryClient,
+    ),
+    (
+      clients: const [YoutubeApiClient.tv],
+      requireWatchPage: true,
+      headerClient: YoutubeApiClient.tv,
+    ),
+  ];
+
+  Object? lastError;
+  for (final attempt in attempts) {
+    for (var retryOnClosed = 0; retryOnClosed < 2; retryOnClosed++) {
+      try {
+        final manifest = await _fetchManifestForClients(
+          songId,
+          clients: attempt.clients,
+          requireWatchPage: attempt.requireWatchPage,
+        );
+        if (manifest != null && manifest.audioOnly.isNotEmpty) {
+          _resolvedStreamHeaders[songId] = clientRequestHeaders(
+            attempt.headerClient,
+          );
+          return manifest;
+        }
+        break;
+      } on HttpClientClosedException catch (e) {
+        lastError = e;
+        continue;
+      } catch (e) {
+        lastError = e;
+        break;
+      }
     }
-    return ytClient.videos.streams
-        .getManifest(songId, ytClients: customClients)
-        .timeout(_manifestTimeout);
   }
+
+  if (lastError != null) {
+    throw lastError;
+  }
+  return null;
 }
 
 /// Returns a cached song URL if present and still valid.
@@ -754,8 +805,20 @@ Future<void> getSimilarSong(String songYtId) async {
 /// manifest again right after playback already resolved it.
 final Map<String, ({AudioOnlyStreamInfo stream, DateTime resolvedAt})>
 _selectedAudioStreams = {};
+final Map<String, Map<String, String>> _resolvedStreamHeaders = {};
+final Map<String, Future<String?>> _inFlightStreamUrls = {};
 
 const _maxSelectedAudioStreams = 50;
+
+/// Returns the HTTP request headers matching the client that resolved [songId],
+/// falling back to the primary client headers.
+Map<String, String>? getResolvedStreamHeaders(String? songId) {
+  if (songId != null && songId.isNotEmpty) {
+    final resolved = _resolvedStreamHeaders[songId];
+    if (resolved != null) return resolved;
+  }
+  return customClients.isEmpty ? null : clientRequestHeaders(customClients.first);
+}
 
 String _selectedAudioStreamKey(String songId) =>
     '${songId}_${audioQualitySetting.value}';
@@ -790,6 +853,7 @@ void _cacheSelectedAudioStream(String songId, AudioOnlyStreamInfo stream) {
 /// it again. Used when a cached URL turns out to be dead.
 Future<void> invalidateSongStreamCache(String songId) async {
   _selectedAudioStreams.remove(_selectedAudioStreamKey(songId));
+  _resolvedStreamHeaders.remove(songId);
   await deleteData('cache', 'song_${songId}_${audioQualitySetting.value}_url');
 }
 
@@ -834,13 +898,28 @@ Future<AudioOnlyStreamInfo?> fetchBestAudioStream(String? songId) async {
   }
 }
 
-/// Resolves a playable stream URL for a song (cached when possible).
-Future<String?> fetchSongStreamUrl(String songId, bool isLive) async {
+/// Resolves a playable stream URL for a song (cached and deduplicated when possible).
+Future<String?> fetchSongStreamUrl(String songId, bool isLive) {
+  if (songId.isEmpty) {
+    logger.log('fetchSongStreamUrl: songId is empty');
+    return Future.value();
+  }
+
+  final flightKey = '${songId}_${isLive}_${audioQualitySetting.value}';
+  final inFlight = _inFlightStreamUrls[flightKey];
+  if (inFlight != null) {
+    return inFlight;
+  }
+
+  final future = _fetchSongStreamUrlInternal(songId, isLive).whenComplete(() {
+    _inFlightStreamUrls.remove(flightKey);
+  });
+  _inFlightStreamUrls[flightKey] = future;
+  return future;
+}
+
+Future<String?> _fetchSongStreamUrlInternal(String songId, bool isLive) async {
   try {
-    if (songId.isEmpty) {
-      logger.log('fetchSongStreamUrl: songId is empty');
-      return null;
-    }
     if (isLive) {
       final streamInfo = await ytClient.videos.streamsClient
           .getHttpLiveStreamUrl(VideoId(songId));

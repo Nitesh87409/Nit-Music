@@ -29,7 +29,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:hive/hive.dart';
 import 'package:just_audio/just_audio.dart';
-import 'package:musify/constants/clients.dart';
 import 'package:musify/main.dart';
 import 'package:musify/models/ab_loop_state.dart';
 import 'package:musify/models/position_data.dart';
@@ -45,8 +44,6 @@ import 'package:musify/utilities/mediaitem.dart';
 import 'package:musify/utilities/playback_prebuffer.dart';
 import 'package:musify/utilities/queue_entry_utils.dart';
 import 'package:rxdart/rxdart.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart'
-    show clientRequestHeaders;
 
 class MusifyAudioHandler extends BaseAudioHandler {
   MusifyAudioHandler() {
@@ -115,6 +112,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
   int _consecutiveErrors = 0;
   bool _recoveringAsyncPlaybackError = false;
   String? _lastRecoveredAsyncErrorYtid;
+  Timer? _errorRetryTimer;
   bool _isSeekingAbLoop = false;
   DateTime _lastAbLoopSeekAt = DateTime.fromMillisecondsSinceEpoch(0);
   static const int _maxConsecutiveErrors = 3;
@@ -139,8 +137,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
     0,
   );
 
-  Map<String, String>? _streamRequestHeaders() =>
-      customClients.isEmpty ? null : clientRequestHeaders(customClients.first);
+  Map<String, String>? _streamRequestHeaders([String? songId]) =>
+      getResolvedStreamHeaders(songId);
 
   void _notifyPositionListeners() {
     if (!_pendingSeekTrigger.isClosed) {
@@ -1295,11 +1293,21 @@ class MusifyAudioHandler extends BaseAudioHandler {
           _queueList.isNotEmpty) ||
       playNextSongAutomatically.value;
 
+  void _cancelPendingErrorRetry() {
+    _errorRetryTimer?.cancel();
+    _errorRetryTimer = null;
+  }
+
   void _handlePlaybackError() {
+    final error = _lastError;
+    if (error == null) return;
+    _lastError = null;
+    _cancelPendingErrorRetry();
+
     _consecutiveErrors++;
     logger.log(
       'Playback error occurred. Consecutive errors: $_consecutiveErrors',
-      error: _lastError,
+      error: error,
     );
 
     if (_consecutiveErrors >= _maxConsecutiveErrors) {
@@ -1309,9 +1317,12 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
 
     if (_canRetryPlayback()) {
-      Future.delayed(_errorRetryDelay, skipToNext);
-    } else {
-      _lastError = null;
+      final transitionAtError = _songTransitionCounter;
+      _errorRetryTimer = Timer(_errorRetryDelay, () {
+        _errorRetryTimer = null;
+        if (_songTransitionCounter != transitionAtError) return;
+        unawaited(skipToNext());
+      });
     }
   }
 
@@ -1633,17 +1644,25 @@ class MusifyAudioHandler extends BaseAudioHandler {
     int? startIndex,
   }) async {
     try {
+      int? replaceTransitionId;
       if (replace) {
+        _cancelPendingErrorRetry();
+        _lastRecoveredAsyncErrorYtid = null;
         _queueList.clear();
         _originalQueueList.clear();
         _currentQueueIndex = 0;
         _currentLoadingIndex = -1;
-        _currentLoadingTransitionId = -1;
-        _queueGeneration++;
+        _songTransitionCounter++;
+        replaceTransitionId = _songTransitionCounter;
+        _currentLoadingTransitionId = replaceTransitionId;
+        final targetQueueGeneration = ++_queueGeneration;
         _resetPreloadingState();
         shuffleNotifier.value = false;
         unawaited(Hive.box('settings').put('shuffleEnabled', false));
         await audioPlayer.setShuffleModeEnabled(false);
+        if (_queueGeneration != targetQueueGeneration) {
+          return;
+        }
       }
 
       int? targetQueueIndex;
@@ -1673,6 +1692,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
         await _playFromQueue(startIndex);
       } else if (replace && _queueList.isNotEmpty) {
         await _playFromQueue(0);
+      } else if (replaceTransitionId != null &&
+          _currentLoadingTransitionId == replaceTransitionId) {
+        _currentLoadingTransitionId = -1;
       }
     } catch (e, stackTrace) {
       logger.log(
@@ -1946,6 +1968,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
 
     // Start new transition
+    _cancelPendingErrorRetry();
+    _lastRecoveredAsyncErrorYtid = null;
     _songTransitionCounter++;
     final currentTransitionId = _songTransitionCounter;
     _currentLoadingIndex = index;
@@ -1995,7 +2019,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
       }
     } catch (e, stackTrace) {
       logger.log('Error playing from queue', error: e, stackTrace: stackTrace);
-      _handlePlaybackError();
+      if (currentTransitionId == _currentLoadingTransitionId) {
+        _lastError ??= e.toString();
+        _handlePlaybackError();
+      }
     } finally {
       // Only reset if this is still the transition that started it
       if (currentTransitionId == _currentLoadingTransitionId) {
@@ -2111,7 +2138,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
           final prebuffered = await _prebufferCache.prefetch(
             ytid,
             preloadUrl,
-            headers: _streamRequestHeaders(),
+            headers: _streamRequestHeaders(ytid),
           );
           cachedPrefixBytes = prebuffered != null;
         }
@@ -2822,6 +2849,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
   @override
   Future<void> stop() async {
     _debounceTimer?.cancel();
+    _cancelPendingErrorRetry();
     _completionEventPending = false;
     final transitionToEnd = _currentLoadingTransitionId;
     _currentLoadingIndex = -1;
@@ -2970,6 +2998,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
         _notifyPositionListeners();
       }
     } else {
+      _cancelPendingErrorRetry();
+      _lastRecoveredAsyncErrorYtid = null;
       _songTransitionCounter++;
       effectiveTransitionId = _songTransitionCounter;
       _currentLoadingTransitionId = effectiveTransitionId;
@@ -2987,6 +3017,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
       final ytid = songData['ytid']?.toString();
       if (ytid == null || ytid.isEmpty) {
         logger.log('Invalid song data: missing ytid');
+        _lastError = 'Invalid song data: missing ytid';
         return false;
       }
 
@@ -3008,6 +3039,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
           wasPlaying: audioPlayer.playing,
         );
         await audioPlayer.pause();
+        if (_isStaleTransition(effectiveTransitionId)) {
+          return false;
+        }
       }
 
       // Kick off SponsorBlock lookup alongside URL resolution so they overlap.
@@ -3068,6 +3102,12 @@ class MusifyAudioHandler extends BaseAudioHandler {
         initialPosition: initialPosition,
       );
     } catch (e, stackTrace) {
+      if (_isStaleTransition(effectiveTransitionId)) {
+        logger.log(
+          'Ignoring error from superseded song transition $effectiveTransitionId: $e',
+        );
+        return false;
+      }
       logger.log('Error playing song', error: e, stackTrace: stackTrace);
       _lastError = e.toString();
       return false;
@@ -3212,7 +3252,6 @@ class MusifyAudioHandler extends BaseAudioHandler {
       // could have loaded and started playing while we were buffering/setting up.
       // If so, stop the source we just loaded and yield to the newer song.
       if (_isStaleTransition(transitionId)) {
-        unawaited(audioPlayer.stop());
         return false;
       }
 
@@ -3268,7 +3307,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
       unawaited(updateRecentlyPlayed(song['ytid'], songFallback: song));
       persistPlaybackState();
 
-      if (!isOffline) {
+      if (!isOffline && !_isStaleTransition(transitionId)) {
         final cacheKey =
             'song_${song['ytid']}_${audioQualitySetting.value}_url';
         unawaited(addOrUpdateData<String>('cache', cacheKey, songUrl));
@@ -3281,6 +3320,12 @@ class MusifyAudioHandler extends BaseAudioHandler {
       _lastRecoveredAsyncErrorYtid = null;
       return true;
     } catch (e, stackTrace) {
+      if (_isStaleTransition(transitionId)) {
+        logger.log(
+          'Ignoring interrupted audio source load for stale transition $transitionId: $e',
+        );
+        return false;
+      }
       logger.log(
         'Error setting audio source',
         error: e,
@@ -3325,6 +3370,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
             songId,
             song['isLive'] ?? false,
           );
+
+          if (_isStaleTransition(transitionId)) {
+            return false;
+          }
 
           if (refreshedUrl != null && refreshedUrl.isNotEmpty) {
             final refreshedSource = await buildAudioSource(
@@ -3516,7 +3565,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
       }
 
       final uri = Uri.parse(songUrl);
-      final headers = _streamRequestHeaders();
+      final headers = _streamRequestHeaders(ytid);
       final uriSource = AudioSource.uri(uri, headers: headers, tag: tag);
 
       if (sponsorBlockSupport.value && ytid.isNotEmpty) {
@@ -3614,6 +3663,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
   }
 
   Future<void> skipToSong(int newIndex) async {
+    _cancelPendingErrorRetry();
     try {
       if (newIndex < 0 || newIndex >= _queueList.length) {
         logger.log('Invalid song index: $newIndex');
@@ -3630,6 +3680,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> skipToNext() async {
+    _cancelPendingErrorRetry();
     try {
       if (_currentQueueIndex < _queueList.length - 1) {
         await _playFromQueue(_currentQueueIndex + 1);
@@ -3653,6 +3704,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> skipToPrevious() async {
+    _cancelPendingErrorRetry();
     try {
       if (_currentQueueIndex > 0) {
         await _playFromQueue(_currentQueueIndex - 1);

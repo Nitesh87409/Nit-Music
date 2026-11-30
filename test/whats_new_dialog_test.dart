@@ -30,19 +30,19 @@ void main() {
       );
 
       expect(
-        shouldShowWhatsNew(lastSeenVersion: '10.1.87'),
+        shouldShowWhatsNew(lastSeenVersion: '10.1.88'),
         isTrue,
       );
 
       expect(
-        shouldShowWhatsNew(lastSeenVersion: '10.1.88'),
+        shouldShowWhatsNew(lastSeenVersion: '10.1.89'),
         isFalse,
       );
 
       expect(
         shouldShowWhatsNew(
           lastSeenVersion: null,
-          currentVersion: '10.1.89',
+          currentVersion: '10.1.90',
         ),
         isFalse,
       );

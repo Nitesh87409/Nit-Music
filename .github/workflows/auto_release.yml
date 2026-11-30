@@ -53,8 +53,9 @@ jobs:
           tag_name: ${{ env.VERSION }}
           name: Release ${{ env.VERSION }}
           body: |
-            **Nit Music v10.1.88 Update! 🚀**
+            **Nit Music v10.1.89 Update! 🚀**
 
+            - 🎵 **Reliable Song Tap & Fast-Tap Playback:** Fixed song taps from Search and lists skipping to the next track or failing during rapid switches.
             - 🔁 **A–B Loop (Favourite Part Repeat):** Set custom A/B markers on the seekbar to repeat any part of a song.
             - 💫 **Smooth Player Gestures:** Fluid drag-to-expand/collapse transitions and fixed mini-player swipe/jump glitches.
             - 🚗 **Car Mode & Playback Controls:** Added Car Mode UI, speed/pitch controls, download network settings, and swipe artwork animations.

@@ -505,7 +505,7 @@ Future<void> fetchAnnouncementOnly() async {
   }
 }
 
-const String whatsNewVersion = '10.1.88';
+const String whatsNewVersion = '10.1.89';
 const String whatsNewSeenKey = 'lastSeenWhatsNewVersion';
 
 typedef WhatsNewItem = ({IconData icon, String title, String description});

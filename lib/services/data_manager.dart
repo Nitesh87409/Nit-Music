@@ -117,6 +117,9 @@ Future<void> deleteData(String category, String key) async {
 
   final _box = await _openBox(category);
   await _box.delete(key);
+  if (category == 'cache') {
+    await _box.delete('${key}_date');
+  }
 
   // Sync deletion to cloud if logged in
   if (category == 'user') {

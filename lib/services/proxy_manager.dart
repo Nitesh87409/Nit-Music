@@ -98,7 +98,8 @@ class ProxyManager {
   }
 
   /// Replaces the direct [YoutubeExplode] client and its underlying HTTP socket
-  /// pool so stale keep-alive connections from background sleep are discarded.
+  /// pool so new requests open fresh sockets, while letting active in-flight
+  /// requests finish before closing the old client.
   void resetDirectClient() {
     final wasUsingDefault =
         _sharedYt == null || identical(_sharedYt, _defaultYt);
@@ -111,10 +112,14 @@ class ProxyManager {
       _sharedYt = _defaultYt;
     }
 
-    try {
-      previousYt.close();
-    } catch (_) {}
-    previousResources?.close();
+    unawaited(
+      Future.delayed(const Duration(seconds: 20), () {
+        try {
+          previousYt.close();
+        } catch (_) {}
+        previousResources?.close();
+      }),
+    );
   }
 
   /// Refreshes network clients after returning from idle background so dead
