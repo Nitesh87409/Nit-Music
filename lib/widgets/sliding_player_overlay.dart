@@ -1,49 +1,85 @@
 import 'package:flutter/material.dart';
-import 'package:musify/widgets/mini_player.dart';
 import 'package:musify/screens/now_playing_page.dart';
+import 'package:musify/widgets/mini_player.dart';
+
+/// Computes whether a vertical player drag should settle open (`1.0`) or
+/// collapsed (`0.0`) based on drag direction, progress, and release velocity.
+double resolvePlayerOverlayTarget({
+  required double progress,
+  required double velocity,
+  required bool draggingDown,
+}) {
+  if (velocity > 420) return 0;
+  if (velocity < -420) return 1;
+  if (draggingDown) {
+    return progress < 0.72 ? 0 : 1;
+  }
+  return progress > 0.25 ? 1 : 0;
+}
 
 class SlidingPlayerOverlay extends StatefulWidget {
-  final AnimationController animationController;
-  final bool isVisible;
-  final double bottomMargin;
-
   const SlidingPlayerOverlay({
     required this.animationController,
     required this.isVisible,
     this.bottomMargin = 0.0,
     super.key,
+    this.miniPlayerBuilder,
+    this.expandedPlayerBuilder,
   });
+
+  final AnimationController animationController;
+  final bool isVisible;
+  final double bottomMargin;
+  final Widget Function(VoidCallback onTap)? miniPlayerBuilder;
+  final Widget Function(
+    Animation<double> animation,
+    VoidCallback onClose,
+    VoidCallback onDragStart,
+    ValueChanged<double> onDragUpdate,
+    ValueChanged<double> onDragEnd,
+  )? expandedPlayerBuilder;
 
   @override
   State<SlidingPlayerOverlay> createState() => _SlidingPlayerOverlayState();
 }
 
 class _SlidingPlayerOverlayState extends State<SlidingPlayerOverlay> {
-  final double _miniPlayerHeight = 72.0 + 8.0; // Height + Bottom Margin
+  double _dragStartProgress = 1;
+  bool _isDraggingOverlay = false;
 
-  void _onVerticalDragUpdate(DragUpdateDetails details) {
+  double _dragSpan(double screenHeight) =>
+      (screenHeight - widget.bottomMargin - MiniPlayer.playerHeight)
+          .clamp(160.0, screenHeight);
+
+  void _startOverlayDrag() {
     if (!widget.isVisible) return;
-
-    final double screenHeight = MediaQuery.of(context).size.height;
-    widget.animationController.value -= details.primaryDelta! / screenHeight;
+    _isDraggingOverlay = true;
+    widget.animationController.stop();
+    _dragStartProgress = widget.animationController.value;
   }
 
-  void _onVerticalDragEnd(DragEndDetails details) {
+  void _updateOverlayDrag(double deltaY, double screenHeight) {
     if (!widget.isVisible) return;
+    final nextValue =
+        (widget.animationController.value - deltaY / _dragSpan(screenHeight))
+            .clamp(0.0, 1.0);
+    widget.animationController.value = nextValue;
+  }
 
-    final double velocity = details.primaryVelocity ?? 0.0;
-
-    if (velocity < -500) {
-      widget.animationController.animateTo(1.0, curve: Curves.easeOutCubic);
-    } else if (velocity > 500) {
-      widget.animationController.animateTo(0.0, curve: Curves.easeOutCubic);
-    } else {
-      if (widget.animationController.value > 0.5) {
-        widget.animationController.animateTo(1.0, curve: Curves.easeOutCubic);
-      } else {
-        widget.animationController.animateTo(0.0, curve: Curves.easeOutCubic);
-      }
-    }
+  void _endOverlayDrag(double velocity) {
+    _isDraggingOverlay = false;
+    if (!widget.isVisible) return;
+    final currentProgress = widget.animationController.value;
+    final target = resolvePlayerOverlayTarget(
+      progress: currentProgress,
+      velocity: velocity,
+      draggingDown: _dragStartProgress > 0.5 && currentProgress <= _dragStartProgress,
+    );
+    widget.animationController.animateTo(
+      target,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   @override
@@ -52,77 +88,148 @@ class _SlidingPlayerOverlayState extends State<SlidingPlayerOverlay> {
       return const SizedBox.shrink();
     }
 
-    final screenHeight = MediaQuery.of(context).size.height;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final scaffoldColor = Theme.of(context).scaffoldBackgroundColor;
+
+    void closeOverlay() {
+      widget.animationController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+      );
+    }
+
+    void openOverlay() {
+      widget.animationController.animateTo(
+        1,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+      );
+    }
+
+    final miniChild = RepaintBoundary(
+      child: GestureDetector(
+        onVerticalDragStart: (_) => _startOverlayDrag(),
+        onVerticalDragUpdate: (details) =>
+            _updateOverlayDrag(details.primaryDelta ?? 0, screenHeight),
+        onVerticalDragEnd: (details) =>
+            _endOverlayDrag(details.primaryVelocity ?? 0),
+        onVerticalDragCancel: () {
+          if (_isDraggingOverlay) {
+            _endOverlayDrag(0);
+          }
+        },
+        child: widget.miniPlayerBuilder != null
+            ? widget.miniPlayerBuilder!(openOverlay)
+            : MiniPlayer(onTap: openOverlay),
+      ),
+    );
+
+    final expandedChild = RepaintBoundary(
+      child: ColoredBox(
+        color: scaffoldColor,
+        child: widget.expandedPlayerBuilder != null
+            ? widget.expandedPlayerBuilder!(
+                widget.animationController,
+                closeOverlay,
+                _startOverlayDrag,
+                (dy) => _updateOverlayDrag(dy, screenHeight),
+                _endOverlayDrag,
+              )
+            : NowPlayingPage(
+                isOverlay: true,
+                overlayAnimation: widget.animationController,
+                onClose: closeOverlay,
+                onOverlayDragStart: _startOverlayDrag,
+                onOverlayDragUpdate: (dy) =>
+                    _updateOverlayDrag(dy, screenHeight),
+                onOverlayDragEnd: _endOverlayDrag,
+              ),
+      ),
+    );
 
     return AnimatedBuilder(
       animation: widget.animationController,
-      builder: (context, child) {
-        final progress = widget.animationController.value;
+      child: expandedChild,
+      builder: (context, cachedExpandedChild) {
+        final progress = widget.animationController.value.clamp(0.0, 1.0);
+        final dockSpan = _dragSpan(screenHeight);
+        final translateY = (1.0 - progress) * dockSpan;
+        final cardScale = 1.0 - (1.0 - progress) * 0.04;
+        final isDockedOpen = progress >= 0.998;
+        final overlayOpacity = (progress / 0.25).clamp(0.0, 1.0);
+        final miniOpacity = (1.0 - (progress / 0.25)).clamp(0.0, 1.0);
+        final scrimOpacity = (progress * 0.45).clamp(0.0, 0.45);
 
         return PopScope(
           canPop: progress == 0.0,
-          onPopInvoked: (didPop) {
+          onPopInvokedWithResult: (didPop, _) {
             if (didPop) return;
             if (progress > 0.0) {
-              widget.animationController.animateTo(
-                0.0,
-                curve: Curves.easeOutCubic,
-              );
+              closeOverlay();
             }
           },
           child: SizedBox(
             width: double.infinity,
             height: screenHeight,
-            child: GestureDetector(
-              onVerticalDragUpdate: _onVerticalDragUpdate,
-              onVerticalDragEnd: _onVerticalDragEnd,
-              child: Stack(
-                children: [
-                  // Collapsed Mini Player (Stays at the bottom, fades out quickly as we slide up)
-                  if (progress < 1.0)
-                    Positioned(
-                      left: 8.0,
-                      right: 8.0,
-                      bottom: widget.bottomMargin + 1.5, // 1-2px above nav bar
-                      child: Opacity(
-                        opacity: (1.0 - (progress * 2)).clamp(0.0, 1.0),
-                        child: MiniPlayer(
-                          onTap: () {
-                            widget.animationController.animateTo(
-                              1.0,
-                              curve: Curves.easeOutCubic,
-                            );
-                          },
-                        ),
+            child: Stack(
+              children: [
+                if (progress > 0.0)
+                  Positioned.fill(
+                    key: const ValueKey('player_overlay_scrim'),
+                    child: IgnorePointer(
+                      child: ColoredBox(
+                        color: Colors.black.withValues(alpha: scrimOpacity),
                       ),
                     ),
+                  ),
 
-                  // Expanded Player (Now Playing Page)
-                  // Slides up gracefully from the bottom
-                  if (progress > 0.0)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      height: screenHeight,
+                if (widget.isVisible)
+                  Positioned(
+                    key: const ValueKey('player_overlay_mini'),
+                    left: 8,
+                    right: 8,
+                    bottom: widget.bottomMargin + 1.5,
+                    child: IgnorePointer(
+                      ignoring: !_isDraggingOverlay && progress > 0.05,
+                      child: Opacity(
+                        opacity: miniOpacity,
+                        child: miniChild,
+                      ),
+                    ),
+                  ),
+
+                if (progress > 0.0)
+                  Positioned(
+                    key: const ValueKey('player_overlay_expanded'),
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    height: screenHeight,
+                    child: IgnorePointer(
+                      ignoring: !_isDraggingOverlay && progress < 0.02,
                       child: Transform.translate(
-                        offset: Offset(0, (1.0 - progress) * screenHeight),
-                        child: Container(
-                          color: Theme.of(context).scaffoldBackgroundColor,
-                          child: NowPlayingPage(
-                            isOverlay: true,
-                            onClose: () {
-                              widget.animationController.animateTo(
-                                0.0,
-                                curve: Curves.easeOutCubic,
-                              );
-                            },
+                        offset: Offset(0, translateY),
+                        child: Transform.scale(
+                          scale: cardScale,
+                          alignment: Alignment.topCenter,
+                          child: Opacity(
+                            opacity: overlayOpacity,
+                            child: ClipRRect(
+                              clipBehavior:
+                                  isDockedOpen ? Clip.none : Clip.antiAlias,
+                              borderRadius: const BorderRadius.vertical(
+                                top: Radius.circular(20),
+                                bottom: Radius.circular(13),
+                              ),
+                              child: cachedExpandedChild,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                ],
-              ),
+                  ),
+              ],
             ),
           ),
         );

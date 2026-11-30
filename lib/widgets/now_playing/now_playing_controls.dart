@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
+import 'package:musify/models/ab_loop_state.dart';
 import 'package:musify/screens/car_mode_page.dart';
 import 'package:musify/services/common_services.dart';
 import 'package:musify/services/router_service.dart';
@@ -702,6 +703,51 @@ class _PlayerActionButtonsState extends State<PlayerActionButtons> {
                 minimumSize: const Size(40, 40),
               ),
               onPressed: () => showSpeedAndPitchSheet(context),
+            );
+          },
+        ),
+        const SizedBox(width: 8),
+        ValueListenableBuilder<AbLoopState>(
+          valueListenable: abLoopNotifier,
+          builder: (_, loop, __) {
+            final isActive = loop.isActive;
+            final hasStart = loop.hasStart;
+            final color = hasStart
+                ? colorScheme.primary
+                : colorScheme.onSurfaceVariant;
+            return GestureDetector(
+              onLongPress: () => showAbLoopSheet(context),
+              child: IconButton(
+                tooltip: isActive
+                    ? 'A–B Loop active (long press to adjust)'
+                    : hasStart
+                    ? 'Set B point (long press to adjust)'
+                    : 'A–B Loop (tap to mark, long press to edit)',
+                icon: Badge(
+                  isLabelVisible: hasStart,
+                  backgroundColor: colorScheme.primary,
+                  textColor: colorScheme.onPrimary,
+                  label: Text(
+                    isActive ? 'AB' : 'A',
+                    style: const TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  child: Icon(
+                    isActive
+                        ? FluentIcons.arrow_repeat_all_24_filled
+                        : FluentIcons.arrow_repeat_all_24_regular,
+                    color: color,
+                  ),
+                ),
+                iconSize: 24,
+                style: IconButton.styleFrom(
+                  padding: const EdgeInsets.all(8),
+                  minimumSize: const Size(40, 40),
+                ),
+                onPressed: () => triggerAbLoopQuickToggle(context),
+              ),
             );
           },
         ),

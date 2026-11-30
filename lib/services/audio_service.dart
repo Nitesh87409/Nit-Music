@@ -31,6 +31,7 @@ import 'package:hive/hive.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:musify/constants/clients.dart';
 import 'package:musify/main.dart';
+import 'package:musify/models/ab_loop_state.dart';
 import 'package:musify/models/position_data.dart';
 import 'package:musify/services/common_services.dart';
 import 'package:musify/services/data_manager.dart';
@@ -114,6 +115,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
   int _consecutiveErrors = 0;
   bool _recoveringAsyncPlaybackError = false;
   String? _lastRecoveredAsyncErrorYtid;
+  bool _isSeekingAbLoop = false;
+  DateTime _lastAbLoopSeekAt = DateTime.fromMillisecondsSinceEpoch(0);
   static const int _maxConsecutiveErrors = 3;
 
   static const int _maxHistorySize = 50;
@@ -401,6 +404,119 @@ class MusifyAudioHandler extends BaseAudioHandler {
             _logStreamError('Current index stream error', error, stackTrace);
           },
         );
+
+    audioPlayer.positionStream.listen(
+      _handleAbLoopPosition,
+      onError: (error, stackTrace) {
+        _logStreamError('A-B loop position stream error', error, stackTrace);
+      },
+    );
+  }
+
+  String? get _currentAbLoopSongId =>
+      mediaItem.valueOrNull?.extras?['ytid']?.toString() ??
+      currentSong?['ytid']?.toString();
+
+  Duration get _currentAbLoopPosition =>
+      _pendingSeekTracker.activePendingPosition ?? audioPlayer.position;
+
+  Duration? get _currentAbLoopDuration {
+    final d = audioPlayer.duration ?? mediaItem.valueOrNull?.duration;
+    return (d != null && d > Duration.zero) ? d : null;
+  }
+
+  Duration _clampToTrackDuration(Duration position) {
+    final clamped = position < Duration.zero ? Duration.zero : position;
+    final trackDuration = _currentAbLoopDuration;
+    if (trackDuration != null && clamped > trackDuration) {
+      return trackDuration;
+    }
+    return clamped;
+  }
+
+  void _handleAbLoopPosition(Duration position) {
+    final loop = abLoopNotifier.value;
+    if (!loop.shouldLoopBack(position)) return;
+    if (_isSeekingAbLoop ||
+        _currentLoadingTransitionId != -1 ||
+        _currentLoadingIndex >= 0 ||
+        _recoveringAsyncPlaybackError) {
+      return;
+    }
+    final currentId = _currentAbLoopSongId;
+    if (loop.songId != null && currentId != null && loop.songId != currentId) {
+      clearAbLoop();
+      return;
+    }
+    final now = DateTime.now();
+    if (now.difference(_lastAbLoopSeekAt) < const Duration(milliseconds: 350)) {
+      return;
+    }
+    _isSeekingAbLoop = true;
+    _lastAbLoopSeekAt = now;
+    unawaited(
+      seek(loop.start!).whenComplete(() {
+        _isSeekingAbLoop = false;
+      }),
+    );
+  }
+
+  void clearAbLoop() {
+    _isSeekingAbLoop = false;
+    abLoopNotifier.value = AbLoopState.empty;
+  }
+
+  AbLoopState setAbLoopStart([Duration? point]) {
+    final target = _clampToTrackDuration(point ?? _currentAbLoopPosition);
+    final existingEnd = abLoopNotifier.value.end;
+    final keepEnd =
+        existingEnd != null &&
+        existingEnd - target >= AbLoopState.minLoopDuration;
+    abLoopNotifier.value = AbLoopState(
+      start: target,
+      end: keepEnd ? existingEnd : null,
+      songId: _currentAbLoopSongId,
+    );
+    return abLoopNotifier.value;
+  }
+
+  bool setAbLoopEnd([Duration? point]) {
+    final rawEnd = _clampToTrackDuration(point ?? _currentAbLoopPosition);
+    final start = abLoopNotifier.value.start ?? Duration.zero;
+    return setAbLoopRange(start, rawEnd);
+  }
+
+  bool setAbLoopRange(Duration start, Duration end) {
+    final normalized = AbLoopState.normalizeRange(
+      start: start,
+      end: end,
+      trackDuration: _currentAbLoopDuration,
+    );
+    if (normalized == null) return false;
+
+    abLoopNotifier.value = AbLoopState(
+      start: normalized.start,
+      end: normalized.end,
+      songId: _currentAbLoopSongId,
+    );
+    final pos = _currentAbLoopPosition;
+    if (pos < normalized.start || pos >= normalized.end) {
+      unawaited(seek(normalized.start));
+    }
+    return true;
+  }
+
+  AbLoopState toggleAbLoopStep() {
+    final current = abLoopNotifier.value;
+    if (!current.hasStart) {
+      return setAbLoopStart();
+    }
+    if (!current.isActive) {
+      setAbLoopEnd();
+      return abLoopNotifier.value;
+    }
+    clearAbLoop();
+    return AbLoopState.empty;
   }
 
   void _debouncedStateUpdate() {
@@ -1201,6 +1317,13 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   Future<void> _handleSongCompletion() async {
     try {
+      final loop = abLoopNotifier.value;
+      if (loop.isActive) {
+        await seek(loop.start!);
+        await play();
+        return;
+      }
+
       if (_currentQueueIndex >= 0 && _currentQueueIndex < _queueList.length) {
         _addToHistory(_queueList[_currentQueueIndex]);
       }
@@ -2713,6 +2836,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         wasPlaying: audioPlayer.playing,
       );
       await audioPlayer.stop();
+      clearAbLoop();
       _resetPreloadingState();
       _notifyPositionListeners();
       mediaItem.add(null);
@@ -2864,6 +2988,12 @@ class MusifyAudioHandler extends BaseAudioHandler {
       if (ytid == null || ytid.isEmpty) {
         logger.log('Invalid song data: missing ytid');
         return false;
+      }
+
+      final activeLoop = abLoopNotifier.value;
+      if ((activeLoop.hasStart || activeLoop.isActive) &&
+          activeLoop.songId != ytid) {
+        clearAbLoop();
       }
 
       _lastError = null;

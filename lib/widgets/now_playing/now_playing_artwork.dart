@@ -46,6 +46,7 @@ class NowPlayingArtwork extends StatefulWidget {
     this.onSkipNext,
     this.onSkipPrevious,
     this.positionDataStream,
+    this.enableHero = true,
   });
 
   final Size size;
@@ -55,6 +56,7 @@ class NowPlayingArtwork extends StatefulWidget {
   final Future<void> Function()? onSkipNext;
   final Future<void> Function()? onSkipPrevious;
   final Stream<PositionData>? positionDataStream;
+  final bool enableHero;
 
   @override
   State<NowPlayingArtwork> createState() => _NowPlayingArtworkState();
@@ -287,6 +289,32 @@ class _NowPlayingArtworkState extends State<NowPlayingArtwork>
     final artworkHeight = artworkWidth * 9 / 16;
 
     const borderRadius = 20.0;
+    final frontArtwork = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(borderRadius),
+        boxShadow: [
+          BoxShadow(
+            color:
+                (widget.dominantColor ?? Theme.of(context).colorScheme.primary)
+                    .withValues(alpha: 0.4),
+            blurRadius: 40,
+            offset: const Offset(0, 4),
+            spreadRadius: 4,
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(borderRadius),
+        child: SongArtworkWidget(
+          metadata: widget.metadata,
+          size: artworkHeight,
+          width: artworkWidth,
+          height: artworkHeight,
+          errorWidgetIconSize: widget.size.width / 8,
+          borderRadius: borderRadius,
+        ),
+      ),
+    );
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -302,36 +330,9 @@ class _NowPlayingArtworkState extends State<NowPlayingArtwork>
             rotateSide: RotateSide.right,
             onTapFlipping: !offlineMode.value,
             controller: widget.lyricsController,
-            frontWidget: Hero(
-              tag: 'now_playing_artwork',
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(borderRadius),
-                  boxShadow: [
-                    BoxShadow(
-                      color:
-                          (widget.dominantColor ??
-                                  Theme.of(context).colorScheme.primary)
-                              .withValues(alpha: 0.4),
-                      blurRadius: 40,
-                      offset: const Offset(0, 4),
-                      spreadRadius: 4,
-                    ),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(borderRadius),
-                  child: SongArtworkWidget(
-                    metadata: widget.metadata,
-                    size: artworkHeight,
-                    width: artworkWidth,
-                    height: artworkHeight,
-                    errorWidgetIconSize: widget.size.width / 8,
-                    borderRadius: borderRadius,
-                  ),
-                ),
-              ),
-            ),
+            frontWidget: widget.enableHero
+                ? Hero(tag: 'now_playing_artwork', child: frontArtwork)
+                : frontArtwork,
             backWidget: Container(
               width: artworkWidth,
               height: artworkHeight,

@@ -47,6 +47,7 @@ class MiniPlayer extends StatelessWidget {
       duration: const Duration(milliseconds: 300),
       curve: Curves.easeOutCubic,
       child: StreamBuilder<MediaItem?>(
+        initialData: audioHandler.mediaItem.value,
         stream: audioHandler.mediaItem,
         builder: (context, mediaSnapshot) {
           final metadata = mediaSnapshot.data;
@@ -281,7 +282,8 @@ class _MiniPlayerBodyState extends State<_MiniPlayerBody>
             onTapDown: (_) => _animationController.forward(),
             onTapUp: (_) => _animationController.reverse(),
             onTapCancel: () => _animationController.reverse(),
-            onVerticalDragUpdate: _handleVerticalDrag,
+            onVerticalDragUpdate:
+                widget.onTap == null ? _handleVerticalDrag : null,
             onTap: () {
               if (widget.onTap != null) {
                 widget.onTap!();

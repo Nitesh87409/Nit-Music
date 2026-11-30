@@ -26,12 +26,20 @@ class NowPlayingPage extends StatefulWidget {
     this.initialVibrantColor,
     this.isOverlay = false,
     this.onClose,
+    this.overlayAnimation,
+    this.onOverlayDragStart,
+    this.onOverlayDragUpdate,
+    this.onOverlayDragEnd,
   });
 
   final Color? initialDominantColor;
   final Color? initialVibrantColor;
   final bool isOverlay;
   final VoidCallback? onClose;
+  final Animation<double>? overlayAnimation;
+  final VoidCallback? onOverlayDragStart;
+  final ValueChanged<double>? onOverlayDragUpdate;
+  final ValueChanged<double>? onOverlayDragEnd;
 
   @override
   State<NowPlayingPage> createState() => _NowPlayingPageState();
@@ -43,6 +51,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   StreamSubscription? _mediaItemSub;
   Color? _dominantColor;
   Color? _vibrantColor;
+  bool _isDraggingOverlay = false;
+  double _upwardDragDelta = 0;
 
   @override
   void initState() {
@@ -195,7 +205,46 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
 
                     return GestureDetector(
                       behavior: HitTestBehavior.translucent,
+                      onVerticalDragStart: widget.isOverlay &&
+                              widget.onOverlayDragUpdate != null
+                          ? (_) {
+                              _isDraggingOverlay = false;
+                              _upwardDragDelta = 0;
+                            }
+                          : null,
+                      onVerticalDragUpdate: widget.isOverlay &&
+                              widget.onOverlayDragUpdate != null
+                          ? (details) {
+                              final dy = details.primaryDelta ?? 0;
+                              if (!_isDraggingOverlay) {
+                                final overlayProgress =
+                                    widget.overlayAnimation?.value ?? 1.0;
+                                if (dy > 0 || overlayProgress < 0.99) {
+                                  _isDraggingOverlay = true;
+                                  widget.onOverlayDragStart?.call();
+                                } else {
+                                  _upwardDragDelta += dy;
+                                  return;
+                                }
+                              }
+                              widget.onOverlayDragUpdate!(dy);
+                            }
+                          : null,
                       onVerticalDragEnd: (details) {
+                        final velocity = details.primaryVelocity ?? 0;
+                        if (_isDraggingOverlay) {
+                          _isDraggingOverlay = false;
+                          widget.onOverlayDragEnd?.call(velocity);
+                          return;
+                        }
+                        if (widget.isOverlay &&
+                            widget.onOverlayDragUpdate != null) {
+                          if (velocity < -300 || _upwardDragDelta < -36) {
+                            _expandUpNextSheet();
+                          }
+                          _upwardDragDelta = 0;
+                          return;
+                        }
                         if (details.primaryVelocity != null) {
                           if (details.primaryVelocity! > 300) {
                             if (widget.onClose != null) {
@@ -208,11 +257,22 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                           }
                         }
                       },
+                      onVerticalDragCancel: () {
+                        if (_isDraggingOverlay) {
+                          _isDraggingOverlay = false;
+                          widget.onOverlayDragEnd?.call(0);
+                        }
+                        _upwardDragDelta = 0;
+                      },
                       child: Theme(
                         data: theme.copyWith(colorScheme: dynamicColorScheme),
                         child: Column(
                           children: [
-                            _buildAppBar(context, dynamicColorScheme, metadata),
+                            _buildAppBar(
+                              context,
+                              dynamicColorScheme,
+                              metadata,
+                            ),
                             Expanded(
                               child: isLargeScreen
                                   ? _DesktopLayout(
@@ -222,6 +282,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                                       adjustedMiniIconSize: miniIconSize,
                                       lyricsController: _lyricsController,
                                       dominantColor: _dominantColor,
+                                      enableArtworkHero: !widget.isOverlay,
                                     )
                                   : _MobileLayout(
                                       metadata: metadata,
@@ -232,6 +293,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                                       lyricsController: _lyricsController,
                                       dominantColor: _dominantColor,
                                       upNextController: _upNextController,
+                                      enableArtworkHero: !widget.isOverlay,
                                     ),
                             ),
                           ],
@@ -280,6 +342,7 @@ class _DesktopLayout extends StatelessWidget {
     required this.adjustedMiniIconSize,
     required this.lyricsController,
     this.dominantColor,
+    this.enableArtworkHero = true,
   });
   final MediaItem metadata;
   final Size size;
@@ -287,6 +350,7 @@ class _DesktopLayout extends StatelessWidget {
   final double adjustedMiniIconSize;
   final FlipCardController lyricsController;
   final Color? dominantColor;
+  final bool enableArtworkHero;
 
   @override
   Widget build(BuildContext context) {
@@ -306,6 +370,7 @@ class _DesktopLayout extends StatelessWidget {
                       metadata: metadata,
                       lyricsController: lyricsController,
                       dominantColor: dominantColor,
+                      enableHero: enableArtworkHero,
                     ),
                   ),
                 ),
@@ -341,6 +406,7 @@ class _MobileLayout extends StatelessWidget {
     required this.lyricsController,
     required this.upNextController,
     this.dominantColor,
+    this.enableArtworkHero = true,
   });
   final MediaItem metadata;
   final Size size;
@@ -350,6 +416,7 @@ class _MobileLayout extends StatelessWidget {
   final FlipCardController lyricsController;
   final DraggableScrollableController upNextController;
   final Color? dominantColor;
+  final bool enableArtworkHero;
 
   @override
   Widget build(BuildContext context) {
@@ -381,6 +448,7 @@ class _MobileLayout extends StatelessWidget {
                     metadata: metadata,
                     lyricsController: lyricsController,
                     dominantColor: dominantColor,
+                    enableHero: enableArtworkHero,
                   ),
                   const SizedBox(height: 8),
                   if (!(metadata.extras?['isLive'] ?? false))
@@ -423,6 +491,7 @@ class _MobileLayout extends StatelessWidget {
                 metadata: metadata,
                 lyricsController: lyricsController,
                 dominantColor: dominantColor,
+                enableHero: enableArtworkHero,
               ),
             ),
           ),

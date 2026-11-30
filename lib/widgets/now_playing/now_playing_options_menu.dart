@@ -5,9 +5,12 @@ import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
+import 'package:musify/models/ab_loop_state.dart';
+import 'package:musify/models/position_data.dart';
 import 'package:musify/services/common_services.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/flutter_toast.dart';
+import 'package:musify/utilities/formatter.dart';
 import 'package:musify/utilities/mediaitem.dart';
 import 'package:musify/utilities/playlist_dialogs.dart';
 
@@ -233,6 +236,282 @@ Widget _buildSpeedPitchSlider({
         onChangeEnd: onChangeEnd,
       ),
     ],
+  );
+}
+
+/// Cycles A-B loop state (Off -> Mark A -> Mark B & Loop -> Off) with toast feedback.
+void triggerAbLoopQuickToggle(BuildContext context) {
+  final state = audioHandler.toggleAbLoopStep();
+  final String message;
+  if (state.isActive) {
+    message =
+        'Looping ${formatDuration(state.start!.inSeconds)} – ${formatDuration(state.end!.inSeconds)}';
+  } else if (state.hasStart) {
+    message =
+        'Point A marked at ${formatDuration(state.start!.inSeconds)} • tap again for B';
+  } else {
+    message = 'A–B Loop cleared';
+  }
+  showToast(
+    context,
+    message,
+    duration: const Duration(seconds: 1, milliseconds: 500),
+  );
+}
+
+/// Opens the interactive A-B Loop trim and timestamp picker sheet.
+void showAbLoopSheet(BuildContext context) {
+  final theme = Theme.of(context);
+  final colorScheme = theme.colorScheme;
+
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    builder: (sheetContext) {
+      return Theme(
+        data: theme,
+        child: SafeArea(
+          top: false,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerHigh,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(24),
+              ),
+            ),
+            child: StreamBuilder<PositionData>(
+              initialData: PositionData(
+                audioHandler.audioPlayer.position,
+                audioHandler.audioPlayer.bufferedPosition,
+                audioHandler.audioPlayer.duration ??
+                    audioHandler.mediaItem.valueOrNull?.duration ??
+                    Duration.zero,
+              ),
+              stream: audioHandler.positionDataStream,
+              builder: (_, posSnapshot) {
+                final duration = posSnapshot.data?.duration ?? Duration.zero;
+                final maxSec = duration.inSeconds.toDouble();
+                return ValueListenableBuilder<AbLoopState>(
+                  valueListenable: abLoopNotifier,
+                  builder: (_, loop, __) {
+                    final hasRange = maxSec >= 2;
+                    final startSec =
+                        (loop.start?.inSeconds ?? 0).toDouble().clamp(
+                          0.0,
+                          hasRange ? maxSec - 1 : 0.0,
+                        );
+                    final endSec =
+                        (loop.end?.inSeconds ?? duration.inSeconds)
+                            .toDouble()
+                            .clamp(
+                              hasRange ? startSec + 1 : 0.0,
+                              hasRange ? maxSec : 0.0,
+                            );
+
+                    return SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Center(
+                            child: Container(
+                              width: 40,
+                              height: 4,
+                              margin: const EdgeInsets.only(bottom: 16),
+                              decoration: BoxDecoration(
+                                color: colorScheme.onSurfaceVariant.withValues(
+                                  alpha: 0.4,
+                                ),
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                          ),
+                          Row(
+                            children: [
+                              Icon(
+                                FluentIcons.arrow_repeat_all_24_filled,
+                                color: colorScheme.primary,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'A–B Loop',
+                                  style: TextStyle(
+                                    color: colorScheme.onSurface,
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              TextButton.icon(
+                                onPressed: loop.hasStart
+                                    ? audioHandler.clearAbLoop
+                                    : null,
+                                icon: const Icon(
+                                  FluentIcons.dismiss_24_regular,
+                                  size: 18,
+                                ),
+                                label: const Text('Clear'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            loop.isActive
+                                ? 'Repeating ${formatDuration(loop.start!.inSeconds)} to ${formatDuration(loop.end!.inSeconds)}'
+                                : loop.hasStart
+                                ? 'Point A set at ${formatDuration(loop.start!.inSeconds)} — mark Point B'
+                                : 'Mark a chorus or favourite section to loop',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          if (hasRange) ...[
+                            const SizedBox(height: 12),
+                            RangeSlider(
+                              values: RangeValues(startSec, endSec),
+                              min: 0,
+                              max: maxSec,
+                              divisions: duration.inSeconds,
+                              labels: RangeLabels(
+                                formatDuration(startSec.round()),
+                                formatDuration(endSec.round()),
+                              ),
+                              onChanged: (values) {
+                                final s = Duration(
+                                  seconds: values.start.round(),
+                                );
+                                final e = Duration(
+                                  seconds: values.end.round(),
+                                );
+                                audioHandler.setAbLoopRange(s, e);
+                              },
+                            ),
+                          ],
+                          const SizedBox(height: 12),
+                          _buildAbPointRow(
+                            label: 'A',
+                            timeText: loop.start != null
+                                ? formatDuration(loop.start!.inSeconds)
+                                : '--:--',
+                            colorScheme: colorScheme,
+                            onSetNow: audioHandler.setAbLoopStart,
+                            onNudge: (delta) {
+                              final base =
+                                  loop.start ??
+                                  posSnapshot.data?.position ??
+                                  Duration.zero;
+                              var next = base + delta;
+                              if (next < Duration.zero) next = Duration.zero;
+                              if (loop.isActive && loop.end != null) {
+                                final maxStart =
+                                    loop.end! - AbLoopState.minLoopDuration;
+                                if (next > maxStart) {
+                                  next = maxStart < Duration.zero
+                                      ? Duration.zero
+                                      : maxStart;
+                                }
+                                audioHandler.setAbLoopRange(next, loop.end!);
+                              } else {
+                                audioHandler.setAbLoopStart(next);
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 10),
+                          _buildAbPointRow(
+                            label: 'B',
+                            timeText: loop.end != null
+                                ? formatDuration(loop.end!.inSeconds)
+                                : '--:--',
+                            colorScheme: colorScheme,
+                            onSetNow: audioHandler.setAbLoopEnd,
+                            onNudge: (delta) {
+                              final base =
+                                  loop.end ??
+                                  posSnapshot.data?.position ??
+                                  duration;
+                              audioHandler.setAbLoopEnd(base + delta);
+                            },
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+Widget _buildAbPointRow({
+  required String label,
+  required String timeText,
+  required ColorScheme colorScheme,
+  required VoidCallback onSetNow,
+  required ValueChanged<Duration> onNudge,
+}) {
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    decoration: BoxDecoration(
+      color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: Row(
+      children: [
+        CircleAvatar(
+          radius: 14,
+          backgroundColor: colorScheme.primary,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: colorScheme.onPrimary,
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Text(
+          timeText,
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            color: colorScheme.onSurface,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        const Spacer(),
+        IconButton(
+          tooltip: '-1s',
+          onPressed: () => onNudge(const Duration(seconds: -1)),
+          icon: const Icon(FluentIcons.subtract_24_regular, size: 18),
+          visualDensity: VisualDensity.compact,
+        ),
+        FilledButton.tonal(
+          onPressed: onSetNow,
+          style: FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            minimumSize: Size.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          child: Text('Set $label'),
+        ),
+        IconButton(
+          tooltip: '+1s',
+          onPressed: () => onNudge(const Duration(seconds: 1)),
+          icon: const Icon(FluentIcons.add_24_regular, size: 18),
+          visualDensity: VisualDensity.compact,
+        ),
+      ],
+    ),
   );
 }
 
@@ -560,6 +839,8 @@ class _NowPlayingOptionsMenuState extends State<NowPlayingOptionsMenu> {
           }
         } else if (value == 2) {
           showSpeedAndPitchSheet(context);
+        } else if (value == 3) {
+          showAbLoopSheet(context);
         }
       },
       itemBuilder: (context) => [
@@ -626,6 +907,46 @@ class _NowPlayingOptionsMenuState extends State<NowPlayingOptionsMenu> {
                     const SizedBox(width: 8),
                     Text(
                       _formatSpeedPitchMultiplier(speed),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                  ],
+                ],
+              );
+            },
+          ),
+        ),
+        PopupMenuItem(
+          value: 3,
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: ValueListenableBuilder<AbLoopState>(
+            valueListenable: abLoopNotifier,
+            builder: (_, loop, __) {
+              final isActive = loop.hasStart;
+              return Row(
+                children: [
+                  Icon(
+                    isActive
+                        ? FluentIcons.arrow_repeat_all_24_filled
+                        : FluentIcons.arrow_repeat_all_24_regular,
+                    size: 20,
+                    color: isActive
+                        ? Theme.of(context).colorScheme.primary
+                        : colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 12),
+                  const Text(
+                    'A–B Loop',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                  ),
+                  if (loop.isActive) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      '${formatDuration(loop.start!.inSeconds)}–${formatDuration(loop.end!.inSeconds)}',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
