@@ -53,12 +53,12 @@ jobs:
           tag_name: ${{ env.VERSION }}
           name: Release ${{ env.VERSION }}
           body: |
-            **Nit Music Premium Update! 🚀**
-            
-            - 🎨 **Dynamic Glow:** The now playing artwork now features a dynamic light glow that adapts to the song's cover color!
-            - 🌓 **Adaptive Themes:** Fixed text visibility in light mode and updated the mini player to use responsive theme colors.
-            - 💫 **Fluid Transitions:** Smoothed out the shared-element transition from Full Player to Mini Player (no more jitter).
-            - 🚀 **Performance:** Various UI polish and compile-time bug fixes for a seamless experience.
+            **Nit Music v10.1.88 Update! 🚀**
+
+            - 🔁 **A–B Loop (Favourite Part Repeat):** Set custom A/B markers on the seekbar to repeat any part of a song.
+            - 💫 **Smooth Player Gestures:** Fluid drag-to-expand/collapse transitions and fixed mini-player swipe/jump glitches.
+            - 🚗 **Car Mode & Playback Controls:** Added Car Mode UI, speed/pitch controls, download network settings, and swipe artwork animations.
+            - 🛠️ **Queue & Stability Fixes:** Queue autofill (minimum 25 tracks), background-resume hang fix, and YouTube sharing queue fixes.
           files: build/app/outputs/flutter-apk/app-github-release.apk
           prerelease: false
           make_latest: true
