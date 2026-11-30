@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import 'package:http/http.dart' as http;
 import 'package:musify/constants/version.dart';
 import 'package:musify/extensions/l10n.dart';
@@ -499,6 +501,297 @@ Future<void> fetchAnnouncementOnly() async {
       'Error in fetchAnnouncementOnly',
       error: e,
       stackTrace: stackTrace,
+    );
+  }
+}
+
+const String whatsNewVersion = '10.1.88';
+const String whatsNewSeenKey = 'lastSeenWhatsNewVersion';
+
+typedef WhatsNewItem = ({IconData icon, String title, String description});
+
+const List<WhatsNewItem> whatsNewHighlights = [
+  (
+    icon: FluentIcons.arrow_repeat_1_24_filled,
+    title: 'A–B Loop (Repeat Part)',
+    description:
+        'Mark A and B points on the seekbar to loop your favorite section of any song.',
+  ),
+  (
+    icon: FluentIcons.top_speed_24_filled,
+    title: 'Speed & Pitch Controls',
+    description:
+        'Adjust playback speed and pitch live or pick presets like Slowed, Chill, Speed Up, and Nightcore.',
+  ),
+  (
+    icon: FluentIcons.vehicle_car_24_filled,
+    title: 'Car Mode',
+    description:
+        'Distraction-free driving screen with oversized, easy-to-tap playback controls.',
+  ),
+  (
+    icon: FluentIcons.music_note_2_play_20_filled,
+    title: 'Smooth Player & Artwork Gestures',
+    description:
+        'Fluid drag-to-expand/collapse full player transitions and swipe artwork switching.',
+  ),
+  (
+    icon: FluentIcons.share_24_regular,
+    title: 'YouTube & YT Music Share',
+    description:
+        'Share songs from YouTube to play instantly, or share playlist links to save them to your library.',
+  ),
+  (
+    icon: FluentIcons.arrow_download_24_filled,
+    title: 'Queue & Download Controls',
+    description:
+        'Save your active queue as a playlist, auto-refill upcoming tracks, choose Wi-Fi/Mobile Data downloads, and auto-download liked songs.',
+  ),
+  (
+    icon: FluentIcons.search_24_filled,
+    title: 'Search, History & Stability',
+    description:
+        'Playlists shown inline in Search, date-grouped History, faster prebuffering, smooth low-volume ramp, and background-resume fixes.',
+  ),
+];
+
+bool _whatsNewCheckedThisSession = false;
+
+/// Returns whether the one-time What's New dialog should open for [currentVersion].
+bool shouldShowWhatsNew({
+  required String? lastSeenVersion,
+  String targetVersion = whatsNewVersion,
+  String currentVersion = appVersion,
+}) {
+  return currentVersion == targetVersion && lastSeenVersion != targetVersion;
+}
+
+/// Shows the What's New preview dialog once per updated version on [context].
+Future<void> maybeShowWhatsNewDialog(BuildContext context) async {
+  if (_whatsNewCheckedThisSession || !context.mounted) return;
+  _whatsNewCheckedThisSession = true;
+
+  if (!Hive.isBoxOpen('settings')) return;
+
+  final settingsBox = Hive.box('settings');
+  final lastSeen = settingsBox.get(whatsNewSeenKey)?.toString();
+  if (!shouldShowWhatsNew(lastSeenVersion: lastSeen)) {
+    return;
+  }
+
+  // Persist before opening so back/outside dismiss or restart never repeats it.
+  // Schedule disk flush in root zone so FakeAsync widget tests cannot deadlock Hive's mutex.
+  unawaited(Zone.root.run(() => settingsBox.put(whatsNewSeenKey, appVersion)));
+  if (!context.mounted) return;
+
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => const WhatsNewDialog(),
+  );
+}
+
+/// One-time glassmorphic dialog previewing highlights of the latest update.
+class WhatsNewDialog extends StatelessWidget {
+  const WhatsNewDialog({
+    super.key,
+    this.version = whatsNewVersion,
+    this.items = whatsNewHighlights,
+  });
+
+  final String version;
+  final List<WhatsNewItem> items;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(32),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: colorScheme.surface.withValues(alpha: 0.9),
+              borderRadius: BorderRadius.circular(32),
+              border: Border.all(
+                color: colorScheme.outlineVariant.withValues(alpha: 0.5),
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: colorScheme.primary.withValues(alpha: 0.12),
+                  blurRadius: 40,
+                  spreadRadius: -10,
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 24,
+                  ),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        colorScheme.primaryContainer.withValues(alpha: 0.8),
+                        colorScheme.tertiaryContainer.withValues(alpha: 0.25),
+                      ],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      Text(
+                        "What's New",
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w800,
+                          color: colorScheme.onSurface,
+                          letterSpacing: -0.5,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colorScheme.primary,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          'v$version',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: colorScheme.onPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: MediaQuery.sizeOf(context).height * 0.45,
+                        ),
+                        child: SingleChildScrollView(
+                          physics: const BouncingScrollPhysics(),
+                          child: Column(
+                            children: [
+                              for (var i = 0; i < items.length; i++) ...[
+                                _WhatsNewRow(item: items[i]),
+                                if (i < items.length - 1)
+                                  const SizedBox(height: 12),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      FilledButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          backgroundColor: colorScheme.primary,
+                          foregroundColor: colorScheme.onPrimary,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          elevation: 0,
+                        ),
+                        child: const Text(
+                          'Got it',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WhatsNewRow extends StatelessWidget {
+  const _WhatsNewRow({required this.item});
+
+  final WhatsNewItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: colorScheme.primary.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(
+              item.icon,
+              size: 20,
+              color: colorScheme.primary,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.title,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  item.description,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.35,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -9,6 +9,7 @@ import 'package:musify/services/common_services.dart';
 import 'package:musify/screens/search_page.dart';
 import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/settings_manager.dart';
+import 'package:musify/services/update_manager.dart';
 import 'package:musify/utilities/app_utils.dart';
 import 'package:musify/utilities/async_loader.dart';
 import 'package:musify/utilities/flutter_toast.dart';
@@ -96,6 +97,10 @@ class _HomePageState extends State<HomePage> {
     externalRecommendations.addListener(_refreshRecommendedSongs);
     searchHistoryNotifier.addListener(_refreshRecommendedSongs);
     _mediaItemSub = audioHandler.mediaItem.listen(_updatePalette);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(maybeShowWhatsNewDialog(context));
+    });
   }
 
   @override
