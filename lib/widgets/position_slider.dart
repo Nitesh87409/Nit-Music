@@ -38,12 +38,23 @@ class _PositionSliderState extends State<PositionSlider> {
     return StreamBuilder<PositionData>(
       stream: widget.positionDataStream ?? audioHandler.positionDataStream,
       builder: (context, snapshot) {
-        final positionData =
-            snapshot.data ??
-            PositionData(Duration.zero, Duration.zero, Duration.zero);
+        final streamData = snapshot.data;
+        final fallbackDuration = widget.positionDataStream == null
+            ? (audioHandler.mediaItem.valueOrNull?.duration ?? Duration.zero)
+            : Duration.zero;
+        final positionData = streamData == null
+            ? PositionData(Duration.zero, Duration.zero, fallbackDuration)
+            : (streamData.duration > Duration.zero
+                  ? streamData
+                  : PositionData(
+                      streamData.position,
+                      streamData.bufferedPosition,
+                      fallbackDuration,
+                    ));
 
-        final maxDuration = positionData.duration.inSeconds > 0
-            ? positionData.duration.inSeconds.toDouble()
+        final totalSeconds = positionData.duration.inSeconds;
+        final maxDuration = totalSeconds > 0
+            ? totalSeconds.toDouble()
             : 1.0;
 
         final currentValue = _isDragging
@@ -96,9 +107,13 @@ class _PositionSliderState extends State<PositionSlider> {
                           });
                         },
                         onChangeEnd: (value) {
-                          (widget.onSeek ?? audioHandler.seek)(
-                            Duration(seconds: value.toInt()),
-                          );
+                          if (totalSeconds > 0) {
+                            (widget.onSeek ?? audioHandler.seek)(
+                              Duration(
+                                seconds: value.round().clamp(0, totalSeconds),
+                              ),
+                            );
+                          }
                           setState(() {
                             _isDragging = false;
                           });

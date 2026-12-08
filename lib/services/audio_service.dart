@@ -54,7 +54,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         androidLoadControl: AndroidLoadControl(
           maxBufferDuration: Duration(seconds: 60),
           bufferForPlaybackDuration: Duration(milliseconds: 250),
-          bufferForPlaybackAfterRebufferDuration: Duration(seconds: 3),
+          bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 750),
         ),
       ),
     );
@@ -147,41 +147,55 @@ class MusifyAudioHandler extends BaseAudioHandler {
   }
 
   late final Stream<PositionData> _positionDataStream =
-      Rx.combineLatest4<Duration, Duration, Duration?, int, PositionData>(
-        audioPlayer.positionStream,
-        audioPlayer.bufferedPositionStream,
-        audioPlayer.durationStream,
-        _pendingSeekTrigger.stream,
-        (position, bufferedPosition, duration, _) {
-          final fallbackDuration = mediaItem.valueOrNull?.duration ?? Duration.zero;
-          if (_pendingSeekTracker.isLoadingTransition) {
-            final pendingPos =
-                _pendingSeekTracker.activePendingPosition ?? Duration.zero;
-            final knownDuration =
-                (duration != null &&
-                        duration > Duration.zero &&
-                        _playerSourceMatchesCurrentSong())
-                    ? duration
-                    : fallbackDuration;
-            final clampedPos =
-                (knownDuration > Duration.zero && pendingPos > knownDuration)
-                    ? knownDuration
-                    : pendingPos;
-            return PositionData(clampedPos, Duration.zero, knownDuration);
-          }
+      Rx.combineLatest5<
+            Duration,
+            Duration,
+            Duration?,
+            MediaItem?,
+            int,
+            PositionData
+          >(
+            audioPlayer.positionStream,
+            audioPlayer.bufferedPositionStream,
+            audioPlayer.durationStream,
+            mediaItem.stream,
+            _pendingSeekTrigger.stream,
+            (position, bufferedPosition, duration, currentItem, _) {
+              final fallbackDuration = currentItem?.duration ?? Duration.zero;
+              if (_pendingSeekTracker.isLoadingTransition) {
+                final pendingPos =
+                    _pendingSeekTracker.activePendingPosition ?? Duration.zero;
+                final knownDuration =
+                    (duration != null &&
+                            duration > Duration.zero &&
+                            _playerSourceMatchesCurrentSong())
+                        ? duration
+                        : fallbackDuration;
+                final clampedPos =
+                    (knownDuration > Duration.zero &&
+                            pendingPos > knownDuration)
+                        ? knownDuration
+                        : pendingPos;
+                return PositionData(clampedPos, Duration.zero, knownDuration);
+              }
 
-          final effectiveDuration =
-              (duration != null && duration > Duration.zero)
-                  ? duration
-                  : fallbackDuration;
-          return PositionData(position, bufferedPosition, effectiveDuration);
-        },
-      ).distinct((prev, curr) {
-        return (prev.position - curr.position).abs() < _positionDataThreshold &&
-            prev.duration == curr.duration &&
-            (prev.bufferedPosition - curr.bufferedPosition).abs() <
-                _positionDataThreshold;
-      }).asBroadcastStream();
+              final effectiveDuration =
+                  (duration != null && duration > Duration.zero)
+                      ? duration
+                      : fallbackDuration;
+              return PositionData(position, bufferedPosition, effectiveDuration);
+            },
+          )
+          .distinct((prev, curr) {
+            return (prev.position - curr.position).abs() <
+                    _positionDataThreshold &&
+                prev.duration == curr.duration &&
+                (prev.bufferedPosition - curr.bufferedPosition).abs() <
+                    _positionDataThreshold;
+          })
+          .shareValueSeeded(
+            PositionData(Duration.zero, Duration.zero, Duration.zero),
+          );
 
   Stream<PositionData> get positionDataStream => _positionDataStream;
 
@@ -1655,14 +1669,15 @@ class MusifyAudioHandler extends BaseAudioHandler {
         _songTransitionCounter++;
         replaceTransitionId = _songTransitionCounter;
         _currentLoadingTransitionId = replaceTransitionId;
-        final targetQueueGeneration = ++_queueGeneration;
-        _resetPreloadingState();
+        ++_queueGeneration;
+        _resetPreloadingState(clearPrebuffer: false);
         shuffleNotifier.value = false;
         unawaited(Hive.box('settings').put('shuffleEnabled', false));
-        await audioPlayer.setShuffleModeEnabled(false);
-        if (_queueGeneration != targetQueueGeneration) {
-          return;
-        }
+        unawaited(
+          audioPlayer.setShuffleModeEnabled(false).catchError((Object e) {
+            logger.log('Error disabling shuffle mode', error: e);
+          }),
+        );
       }
 
       int? targetQueueIndex;
@@ -1899,6 +1914,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
           immediateMediaItem = immediateMediaItem.copyWith(id: mediaId);
         }
         mediaItem.add(immediateMediaItem);
+        _notifyPositionListeners();
       }
 
       playbackState.add(
@@ -1988,6 +2004,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
       await Future.microtask(() {
         mediaItem.add(currentMediaItem);
+        _notifyPositionListeners();
       });
 
       _emitOptimisticLoadingState(
@@ -2885,12 +2902,14 @@ class MusifyAudioHandler extends BaseAudioHandler {
         .toList();
   }
 
-  void _resetPreloadingState() {
+  void _resetPreloadingState({bool clearPrebuffer = true}) {
     _activePreloadCount = 0;
     _preloadingYtIds.clear();
     _preloadedYtIds.clear();
     _prebufferedYtIds.clear();
-    _prebufferCache.clear();
+    if (clearPrebuffer) {
+      _prebufferCache.clear();
+    }
   }
 
   @override
@@ -3034,23 +3053,24 @@ class MusifyAudioHandler extends BaseAudioHandler {
         mediaId: mediaId,
       );
 
+      Future<void>? pauseFuture;
       if (audioPlayer.playing) {
         listeningStatsService.recordListeningSessionProgress(
           wasPlaying: audioPlayer.playing,
         );
-        await audioPlayer.pause();
-        if (_isStaleTransition(effectiveTransitionId)) {
-          return false;
-        }
+        pauseFuture = audioPlayer.pause();
       }
 
-      // Kick off SponsorBlock lookup alongside URL resolution so they overlap.
+      // Kick off SponsorBlock lookup alongside URL resolution and pause so they overlap.
       Future<List<Map<String, int>>>? sponsorSegmentsFuture;
       if (sponsorBlockSupport.value && !offlineMode.value) {
         sponsorSegmentsFuture = getSkipSegments(ytid);
       }
 
       final playback = await _resolvePlaybackSource(songData);
+      if (pauseFuture != null) {
+        await pauseFuture;
+      }
 
       // Abort if a newer song was requested while we were fetching the stream URL.
       // This is the primary guard against the race condition where a slow streaming
@@ -3068,7 +3088,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
       }
 
       final preFetchedSponsorSegments = sponsorSegmentsFuture != null
-          ? await sponsorSegmentsFuture
+          ? await sponsorSegmentsFuture.timeout(
+              const Duration(milliseconds: 350),
+              onTimeout: () => const <Map<String, int>>[],
+            )
           : null;
 
       final audioSource = await buildAudioSource(
