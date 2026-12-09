@@ -20,6 +20,7 @@ import 'package:musify/utilities/playlist_utils.dart';
 import 'package:musify/utilities/song_filtering.dart';
 import 'package:musify/utilities/sort_utils.dart';
 import 'package:musify/widgets/mini_player_bottom_space.dart';
+import 'package:musify/widgets/playlist_artwork.dart';
 import 'package:musify/widgets/playlist_page/empty_playlist_state.dart';
 import 'package:musify/widgets/song_bar.dart';
 import 'package:musify/widgets/spinner.dart';
@@ -198,20 +199,23 @@ class _PlaylistPageState extends State<PlaylistPage> {
     }
     if (imageUrl == null || imageUrl.isEmpty) return;
 
-    PaletteGenerator.fromImageProvider(
-      ResizeImage(NetworkImage(imageUrl), width: 80, height: 80),
-      maximumColorCount: 6,
-      timeout: const Duration(seconds: 5),
-    ).then((palette) {
-      if (mounted) {
-        setState(() {
-          _dominantColor = palette.dominantColor?.color;
-          _vibrantColor = palette.vibrantColor?.color ??
-              palette.mutedColor?.color ??
-              palette.dominantColor?.color;
-        });
-      }
-    }).catchError((_) {});
+    Future<void>.delayed(const Duration(milliseconds: 220)).then((_) {
+      if (!mounted) return;
+      PaletteGenerator.fromImageProvider(
+        ResizeImage(NetworkImage(imageUrl!), width: 32, height: 32),
+        maximumColorCount: 3,
+        timeout: const Duration(seconds: 5),
+      ).then((palette) {
+        if (mounted) {
+          setState(() {
+            _dominantColor = palette.dominantColor?.color;
+            _vibrantColor = palette.vibrantColor?.color ??
+                palette.mutedColor?.color ??
+                palette.dominantColor?.color;
+          });
+        }
+      }).catchError((_) {});
+    });
   }
 
   Future<void> _loadMoreArtistSongs() async {
@@ -535,6 +539,22 @@ class _PlaylistPageState extends State<PlaylistPage> {
     final thumbHeight = isCircle ? size : 90.0;
     final borderWidth = 3.0;
 
+    final innerWidth = thumbWidth - borderWidth * 2;
+    final innerHeight = thumbHeight - borderWidth * 2;
+    final placeholder = _buildPlaceholderImage(innerWidth, innerHeight);
+    final collageSongs = !widget.isArtist
+        ? pickPlaylistCollageSongs(_playlist)
+        : const <Map>[];
+    final fallback = collageSongs.isNotEmpty
+        ? PlaylistCollageArtwork(
+            songs: collageSongs,
+            width: innerWidth,
+            height: innerHeight,
+            borderRadius: 0,
+            fallback: placeholder,
+          )
+        : placeholder;
+
     return Container(
       width: thumbWidth,
       height: thumbHeight,
@@ -559,18 +579,12 @@ class _PlaylistPageState extends State<PlaylistPage> {
         child: imageUrl != null && imageUrl.isNotEmpty
             ? Image.network(
                 imageUrl,
-                width: thumbWidth - borderWidth * 2,
-                height: thumbHeight - borderWidth * 2,
+                width: innerWidth,
+                height: innerHeight,
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => _buildPlaceholderImage(
-                  thumbWidth - borderWidth * 2,
-                  thumbHeight - borderWidth * 2,
-                ),
+                errorBuilder: (_, __, ___) => fallback,
               )
-            : _buildPlaceholderImage(
-                thumbWidth - borderWidth * 2,
-                thumbHeight - borderWidth * 2,
-              ),
+            : fallback,
       ),
     );
   }

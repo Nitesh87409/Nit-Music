@@ -47,19 +47,62 @@ class _SlidingPlayerOverlayState extends State<SlidingPlayerOverlay> {
   double _dragStartProgress = 1;
   bool _isDraggingOverlay = false;
 
+  bool get _canInteract =>
+      widget.isVisible || widget.animationController.value > 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.isVisible && widget.animationController.value > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _collapseIfHidden();
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(SlidingPlayerOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.isVisible &&
+        widget.animationController.value > 0 &&
+        widget.animationController.status != AnimationStatus.reverse) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _collapseIfHidden();
+      });
+    }
+  }
+
+  void _collapseIfHidden() {
+    if (widget.isVisible || widget.animationController.value <= 0) {
+      return;
+    }
+    _isDraggingOverlay = false;
+    if (!TickerMode.valuesOf(context).enabled) {
+      widget.animationController.value = 0;
+      return;
+    }
+    if (widget.animationController.status != AnimationStatus.reverse) {
+      widget.animationController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
   double _dragSpan(double screenHeight) =>
       (screenHeight - widget.bottomMargin - MiniPlayer.playerHeight)
           .clamp(160.0, screenHeight);
 
   void _startOverlayDrag() {
-    if (!widget.isVisible) return;
+    if (!_canInteract) return;
     _isDraggingOverlay = true;
     widget.animationController.stop();
     _dragStartProgress = widget.animationController.value;
   }
 
   void _updateOverlayDrag(double deltaY, double screenHeight) {
-    if (!widget.isVisible) return;
+    if (!_canInteract) return;
     final nextValue =
         (widget.animationController.value - deltaY / _dragSpan(screenHeight))
             .clamp(0.0, 1.0);
@@ -68,13 +111,17 @@ class _SlidingPlayerOverlayState extends State<SlidingPlayerOverlay> {
 
   void _endOverlayDrag(double velocity) {
     _isDraggingOverlay = false;
-    if (!widget.isVisible) return;
+    if (!_canInteract) return;
     final currentProgress = widget.animationController.value;
-    final target = resolvePlayerOverlayTarget(
-      progress: currentProgress,
-      velocity: velocity,
-      draggingDown: _dragStartProgress > 0.5 && currentProgress <= _dragStartProgress,
-    );
+    final target = widget.isVisible
+        ? resolvePlayerOverlayTarget(
+            progress: currentProgress,
+            velocity: velocity,
+            draggingDown:
+                _dragStartProgress > 0.5 &&
+                currentProgress <= _dragStartProgress,
+          )
+        : 0.0;
     widget.animationController.animateTo(
       target,
       duration: const Duration(milliseconds: 300),

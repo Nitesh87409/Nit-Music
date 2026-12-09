@@ -62,9 +62,45 @@ bool isYoutubePlaylistUrl(String url) {
   return _youtubePlaylistRegExp.hasMatch(url);
 }
 
-/// Extracts the playlist ID from a YouTube playlist URL or shared text.
+/// Extracts the playlist ID from a YouTube or YT Music URL or shared text.
 String? extractYoutubePlaylistId(String url) {
-  return _youtubePlaylistRegExp.firstMatch(url)?.group(1);
+  final id = _youtubePlaylistRegExp.firstMatch(url)?.group(1);
+  if (id == null || id.isEmpty) return null;
+  return _stripPlaylistBrowsePrefix(id);
+}
+
+final RegExp _browsePrefixPlaylistRegExp = RegExp(
+  '^(PL|RD|OL|UU|LL|FL|WL|LP|EL)',
+);
+
+String _stripPlaylistBrowsePrefix(String id) {
+  if (id.length > 4 &&
+      id.startsWith('VL') &&
+      _browsePrefixPlaylistRegExp.hasMatch(id.substring(2))) {
+    return id.substring(2);
+  }
+  return id;
+}
+
+/// Extracts and normalizes a YouTube/YT Music playlist ID from a URL, shared text, or raw ID.
+String? normalizeYoutubePlaylistInput(String rawInput) {
+  final trimmed = rawInput.trim();
+  if (trimmed.isEmpty) return null;
+
+  final extracted = extractYoutubePlaylistId(trimmed);
+  if (extracted != null) {
+    return extracted;
+  }
+
+  final looksLikeUrlOrText = trimmed.contains(
+    RegExp(r'https?:\/\/|youtube\.|youtu\.be|\s', caseSensitive: false),
+  );
+  if (looksLikeUrlOrText) {
+    return null;
+  }
+
+  final normalized = _stripPlaylistBrowsePrefix(trimmed);
+  return PlaylistId.validatePlaylistId(normalized) ? normalized : null;
 }
 
 double getResponsiveTitleFontSize(Size size) {
@@ -86,7 +122,7 @@ double getResponsiveArtistFontSize(Size size) {
 }
 
 final RegExp _youtubePlaylistRegExp = RegExp(
-  r'(?:https?:\/\/|(?:^|\s))(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\/\S*?[?&]list=([a-zA-Z0-9_-]+)',
+  r'(?:https?:\/\/|(?:^|\s))(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)(?:\/\S*?[?&]list=|\/browse\/VL)([a-zA-Z0-9_-]+)',
   caseSensitive: false,
 );
 

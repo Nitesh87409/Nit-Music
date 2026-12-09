@@ -158,17 +158,115 @@ const pinnedPlaylistsLimit = 5;
 var _playlistLikeUpdateToken = 0;
 final _latestPlaylistLikeUpdateTokens = <String, int>{};
 
+final Map<String, Map<String, dynamic>> _userPlaylistEntriesCache = {};
+
+Map<String, dynamic> _buildUserPlaylistEntry({
+  required String id,
+  required String title,
+  required String fallbackImage,
+  required List<Map> previewSongs,
+}) {
+  final trimmedFallback = fallbackImage.trim();
+  return {
+    'ytid': id,
+    'title': title,
+    'image': previewSongs.isEmpty && trimmedFallback.isNotEmpty
+        ? trimmedFallback
+        : null,
+    'source': 'user-youtube',
+    'list': [],
+    if (previewSongs.isNotEmpty) 'previewSongs': previewSongs,
+  };
+}
+
+Future<List<Map>> _getPlaylistPreviewSongs(
+  String playlistId, {
+  int limit = 6,
+}) async {
+  try {
+    final fullSongs = await getData('cache', 'playlistSongs$playlistId');
+    if (fullSongs is List && fullSongs.isNotEmpty) {
+      return fullSongs.whereType<Map>().take(limit).toList(growable: false);
+    }
+
+    final cachedPreview = await getData('cache', 'playlistPreview$playlistId');
+    if (cachedPreview is List && cachedPreview.isNotEmpty) {
+      return cachedPreview.whereType<Map>().take(limit).toList(growable: false);
+    }
+
+    final previewSongs = <Map>[];
+    await for (final song
+        in ytClient.playlists.getVideos(playlistId).take(limit)) {
+      previewSongs.add(returnSongLayout(previewSongs.length, song));
+    }
+
+    if (previewSongs.isNotEmpty) {
+      unawaited(
+        addOrUpdateData<List>(
+          'cache',
+          'playlistPreview$playlistId',
+          previewSongs,
+        ),
+      );
+    }
+    return previewSongs;
+  } catch (e, stackTrace) {
+    logger.log(
+      'Error fetching preview songs for playlist $playlistId:',
+      error: e,
+      stackTrace: stackTrace,
+    );
+    return const [];
+  }
+}
+
 Future<List<dynamic>> getUserPlaylists() async {
   final futures = userPlaylists.value.map((playlistID) async {
+    final lookupId = playlistID.trim();
+    final cachedEntry = _userPlaylistEntriesCache[lookupId];
+    if (cachedEntry != null) {
+      return cachedEntry;
+    }
+
     try {
+      final cachedMeta = await getData('cache', 'playlistMeta$lookupId');
+      if (cachedMeta is Map) {
+        final metaId = cachedMeta['ytid']?.toString().trim() ?? '';
+        final metaTitle = cachedMeta['title']?.toString().trim() ?? '';
+        if (metaId.isNotEmpty && metaTitle.isNotEmpty) {
+          final previewSongs = await _getPlaylistPreviewSongs(metaId);
+          final entry = _buildUserPlaylistEntry(
+            id: metaId,
+            title: metaTitle,
+            fallbackImage: cachedMeta['image']?.toString() ?? '',
+            previewSongs: previewSongs,
+          );
+          _userPlaylistEntriesCache[lookupId] = entry;
+          _userPlaylistEntriesCache[metaId] = entry;
+          return entry;
+        }
+      }
+
       final plist = await ytClient.playlists.get(playlistID);
-      return {
-        'ytid': plist.id.toString(),
-        'title': plist.title,
-        'image': null,
-        'source': 'user-youtube',
-        'list': [],
-      };
+      final normalizedId = plist.id.toString();
+      final fallbackImage = plist.thumbnails.mediumResUrl.trim();
+      unawaited(
+        addOrUpdateData<Map>('cache', 'playlistMeta$lookupId', {
+          'ytid': normalizedId,
+          'title': plist.title,
+          'image': fallbackImage,
+        }),
+      );
+      final previewSongs = await _getPlaylistPreviewSongs(normalizedId);
+      final entry = _buildUserPlaylistEntry(
+        id: normalizedId,
+        title: plist.title,
+        fallbackImage: fallbackImage,
+        previewSongs: previewSongs,
+      );
+      _userPlaylistEntriesCache[lookupId] = entry;
+      _userPlaylistEntriesCache[normalizedId] = entry;
+      return entry;
     } catch (e, stackTrace) {
       logger.log(
         'Error occurred while fetching the playlist:',
@@ -193,14 +291,9 @@ Future<List<dynamic>> getUserPlaylists() async {
 }
 
 Future<String> addUserPlaylist(String input, BuildContext context) async {
-  String? playlistId = input;
-
-  if (input.startsWith('http://') || input.startsWith('https://')) {
-    playlistId = extractYoutubePlaylistId(input);
-
-    if (playlistId == null) {
-      return '${context.l10n!.notYTlist}!';
-    }
+  final playlistId = normalizeYoutubePlaylistInput(input);
+  if (playlistId == null) {
+    return '${context.l10n!.notYTlist}!';
   }
 
   try {
@@ -212,6 +305,14 @@ Future<String> addUserPlaylist(String input, BuildContext context) async {
     if (playlist.title.isEmpty) {
       return '${context.l10n!.invalidYouTubePlaylist}!';
     }
+
+    unawaited(
+      addOrUpdateData<Map>('cache', 'playlistMeta$playlistId', {
+        'ytid': playlist.id.toString(),
+        'title': playlist.title,
+        'image': playlist.thumbnails.mediumResUrl.trim(),
+      }),
+    );
 
     userPlaylists.value = [...userPlaylists.value, playlistId];
     unawaited(addOrUpdateData<List>('user', 'playlists', userPlaylists.value));
@@ -268,6 +369,7 @@ String addSongInCustomPlaylist(
       playlistSongs.add(song);
     }
     if (isFromFolder) {
+      userPlaylistFolders.value = List<Map>.from(userPlaylistFolders.value);
       unawaited(
         addOrUpdateData<List>(
           'user',
@@ -276,6 +378,7 @@ String addSongInCustomPlaylist(
         ),
       );
     } else {
+      userCustomPlaylists.value = List<Map>.from(userCustomPlaylists.value);
       unawaited(
         addOrUpdateData<List>(
           'user',
@@ -330,6 +433,7 @@ String addSongsInCustomPlaylist(
 
     if (newSongs.isNotEmpty) {
       if (isFromFolder) {
+        userPlaylistFolders.value = List<Map>.from(userPlaylistFolders.value);
         unawaited(
           addOrUpdateData<List>(
             'user',
@@ -338,6 +442,7 @@ String addSongsInCustomPlaylist(
           ),
         );
       } else {
+        userCustomPlaylists.value = List<Map>.from(userCustomPlaylists.value);
         unawaited(
           addOrUpdateData<List>(
             'user',
@@ -471,6 +576,7 @@ void removeUserPlaylist(String playlistId) {
   final normalizedId = playlistId.trim();
   if (normalizedId.isEmpty) return;
 
+  _userPlaylistEntriesCache.remove(normalizedId);
   final updatedPlaylists = List<String>.from(userPlaylists.value)
     ..removeWhere((id) => id == normalizedId);
   userPlaylists.value = updatedPlaylists;

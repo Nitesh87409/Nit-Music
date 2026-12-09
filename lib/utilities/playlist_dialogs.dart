@@ -4,6 +4,7 @@ import 'package:musify/constants/app_constants.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart' show logger;
 import 'package:musify/services/playlists_manager.dart';
+import 'package:musify/utilities/flutter_bottom_sheet.dart';
 import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/utilities/map_utils.dart';
 import 'package:musify/utilities/playlist_image_picker.dart';
@@ -306,11 +307,11 @@ void showCreatePlaylistDialog(
               FilledButton.icon(
                 onPressed: () async {
                   try {
-                    if (isYouTubeMode && id.isNotEmpty) {
+                    if (isYouTubeMode && id.trim().isNotEmpty) {
                       final result = await addUserPlaylist(id, context);
                       if (context.mounted) showToast(context, result);
                       if (!context.mounted) return;
-                      Navigator.pop(context);
+                      popActiveRouteSafely(context);
                     } else if (!isYouTubeMode &&
                         customPlaylistName.trim().isNotEmpty) {
                       final (result, newPlaylistId) = createCustomPlaylist(

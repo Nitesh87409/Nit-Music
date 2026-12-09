@@ -10,6 +10,7 @@ import 'package:musify/main.dart';
 import 'package:musify/models/ab_loop_state.dart';
 import 'package:musify/screens/car_mode_page.dart';
 import 'package:musify/services/common_services.dart';
+import 'package:musify/services/lyrics_service.dart';
 import 'package:musify/services/router_service.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/app_utils.dart';
@@ -28,6 +29,7 @@ class NowPlayingControls extends StatelessWidget {
     required this.adjustedIconSize,
     required this.adjustedMiniIconSize,
     required this.metadata,
+    this.onLyricsPressed,
   });
 
   final Size size;
@@ -35,6 +37,7 @@ class NowPlayingControls extends StatelessWidget {
   final double adjustedIconSize;
   final double adjustedMiniIconSize;
   final MediaItem metadata;
+  final VoidCallback? onLyricsPressed;
 
   @override
   Widget build(BuildContext context) {
@@ -73,7 +76,11 @@ class NowPlayingControls extends StatelessWidget {
                 horizontal: isDesktop ? 16 : 24,
                 vertical: spacing,
               ),
-              child: PlayerActionButtons(audioId: audioId, metadata: metadata),
+              child: PlayerActionButtons(
+                audioId: audioId,
+                metadata: metadata,
+                onLyricsPressed: onLyricsPressed,
+              ),
             ),
             Padding(
               padding: EdgeInsets.symmetric(
@@ -588,11 +595,13 @@ class PlayerActionButtons extends StatefulWidget {
     required this.audioId,
     required this.metadata,
     this.onCarModePressed,
+    this.onLyricsPressed,
   });
 
   final dynamic audioId;
   final MediaItem metadata;
   final VoidCallback? onCarModePressed;
+  final VoidCallback? onLyricsPressed;
 
   @override
   State<PlayerActionButtons> createState() => _PlayerActionButtonsState();
@@ -656,9 +665,35 @@ class _PlayerActionButtonsState extends State<PlayerActionButtons> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final actionStyle = IconButton.styleFrom(
+      padding: const EdgeInsets.all(6),
+      minimumSize: const Size(36, 36),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
     return Row(
-      mainAxisAlignment: MainAxisAlignment.end,
       children: [
+        ValueListenableBuilder<String?>(
+          valueListenable: LyricsService.availableLyricsKeyNotifier,
+          builder: (_, availableKey, __) {
+            final trackKey = LyricsService.trackKeyFor(
+              widget.metadata.title,
+              widget.metadata.artist,
+            );
+            final hasLyrics = !offlineMode.value && availableKey == trackKey;
+            if (!hasLyrics) return const SizedBox.shrink();
+            return IconButton(
+              tooltip: 'Lyrics',
+              icon: Icon(
+                Icons.lyrics_outlined,
+                color: colorScheme.primary,
+              ),
+              iconSize: 20,
+              style: actionStyle,
+              onPressed: widget.onLyricsPressed,
+            );
+          },
+        ),
+        const Spacer(),
         IconButton(
           icon: Icon(
             FluentIcons.vehicle_car_24_regular,
@@ -666,10 +701,7 @@ class _PlayerActionButtonsState extends State<PlayerActionButtons> {
           ),
           tooltip: 'Car Mode',
           iconSize: 24,
-          style: IconButton.styleFrom(
-            padding: const EdgeInsets.all(8),
-            minimumSize: const Size(40, 40),
-          ),
+          style: actionStyle,
           onPressed:
               widget.onCarModePressed ??
               () => Navigator.of(context).push(
@@ -678,7 +710,7 @@ class _PlayerActionButtonsState extends State<PlayerActionButtons> {
                 ),
               ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
         ListenableBuilder(
           listenable: Listenable.merge([
             playbackSpeedNotifier,
@@ -698,15 +730,12 @@ class _PlayerActionButtonsState extends State<PlayerActionButtons> {
                     : colorScheme.onSurfaceVariant,
               ),
               iconSize: 24,
-              style: IconButton.styleFrom(
-                padding: const EdgeInsets.all(8),
-                minimumSize: const Size(40, 40),
-              ),
+              style: actionStyle,
               onPressed: () => showSpeedAndPitchSheet(context),
             );
           },
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
         ValueListenableBuilder<AbLoopState>(
           valueListenable: abLoopNotifier,
           builder: (_, loop, __) {
@@ -742,43 +771,44 @@ class _PlayerActionButtonsState extends State<PlayerActionButtons> {
                   ),
                 ),
                 iconSize: 24,
-                style: IconButton.styleFrom(
-                  padding: const EdgeInsets.all(8),
-                  minimumSize: const Size(40, 40),
-                ),
+                style: actionStyle,
                 onPressed: () => triggerAbLoopQuickToggle(context),
               ),
             );
           },
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
         if (!offlineMode.value) ...[
           IconButton(
-            icon: Icon(FluentIcons.album_add_24_regular, color: colorScheme.onSurfaceVariant),
-            iconSize: 24,
-            style: IconButton.styleFrom(
-              padding: const EdgeInsets.all(8),
-              minimumSize: const Size(40, 40),
+            icon: Icon(
+              FluentIcons.album_add_24_regular,
+              color: colorScheme.onSurfaceVariant,
             ),
+            iconSize: 24,
+            style: actionStyle,
             onPressed: () {
-              showAddToPlaylistDialog(context, song: mediaItemToMap(widget.metadata));
+              showAddToPlaylistDialog(
+                context,
+                song: mediaItemToMap(widget.metadata),
+              );
             },
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
         ],
         ValueListenableBuilder<bool>(
           valueListenable: _songOfflineStatus,
           builder: (_, isOffline, __) {
             return IconButton(
               icon: Icon(
-                isOffline ? FluentIcons.cloud_off_24_filled : FluentIcons.cloud_arrow_down_24_regular,
-                color: isOffline ? colorScheme.primary : colorScheme.onSurfaceVariant,
+                isOffline
+                    ? FluentIcons.cloud_off_24_filled
+                    : FluentIcons.cloud_arrow_down_24_regular,
+                color: isOffline
+                    ? colorScheme.primary
+                    : colorScheme.onSurfaceVariant,
               ),
               iconSize: 24,
-              style: IconButton.styleFrom(
-                padding: const EdgeInsets.all(8),
-                minimumSize: const Size(40, 40),
-              ),
+              style: actionStyle,
               onPressed: () {
                 if (widget.audioId != null) {
                   _toggleOffline();

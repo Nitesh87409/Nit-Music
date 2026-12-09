@@ -70,8 +70,9 @@ Future<void> handleYoutubeSharedTextIntent(
   }
 
   final uri = Uri.tryParse(url);
+  final lowerPath = uri?.path.toLowerCase() ?? '';
   final isPlaylistPath =
-      uri != null && uri.path.toLowerCase().contains('/playlist');
+      lowerPath.contains('/playlist') || lowerPath.contains('/browse/vl');
 
   try {
     if (isPlaylistPath) {

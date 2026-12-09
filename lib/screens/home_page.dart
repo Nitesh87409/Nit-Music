@@ -43,6 +43,18 @@ class _HomePageState extends State<HomePage> {
   Color? _dynamicColor;
   final PageController _quickPicksPageController = PageController(viewportFraction: 0.90);
   final PageController _commutePageController = PageController(viewportFraction: 0.88);
+  final ScrollController _scrollController = ScrollController();
+  final ValueNotifier<bool> _loadingMoreRecommendedNotifier = ValueNotifier(
+    false,
+  );
+  final Set<String> _loadedRecommendedIds = {};
+  final Set<String> _usedRecommendedSeedIds = {};
+  List<dynamic> _initialRecommendedSongs = [];
+  final List<dynamic> _extraRecommendedSongs = [];
+  dynamic _recommendedSearchCursor;
+  int _recommendedQueryIndex = 0;
+  int _recommendedEpoch = 0;
+  bool _hasMoreRecommended = true;
 
   String? _selectedMood;
   Future<List>? _moodSongsFuture;
@@ -81,24 +93,69 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+  final List<Timer> _staggerTimers = [];
+
+  Future<T> _staggeredFetch<T>(Duration delay, Future<T> Function() loader) {
+    if (delay <= Duration.zero) return loader();
+    final completer = Completer<T>();
+    late final Timer timer;
+    timer = Timer(delay, () {
+      _staggerTimers.remove(timer);
+      if (!mounted) {
+        if (!completer.isCompleted) {
+          completer.complete(Future<T>.value(const [] as T));
+        }
+        return;
+      }
+      loader().then(
+        (value) {
+          if (!completer.isCompleted) completer.complete(value);
+        },
+        onError: (Object err, StackTrace st) {
+          if (!completer.isCompleted) completer.completeError(err, st);
+        },
+      );
+    });
+    _staggerTimers.add(timer);
+    return completer.future;
+  }
+
   @override
   void initState() {
     super.initState();
-    _suggestedPlaylistsFuture = getPlaylists(
-      playlistsNum: recommendedCubesNumber,
-    );
-    _recommendedSongsFuture = getRecommendedSongs();
-    _trendingSongsFuture = getTrendingSongs();
+    _scrollController.addListener(_onScroll);
+    _recommendedSongsFuture = _loadInitialRecommendedSongs();
     _quickPicksFuture = getQuickPicks()
       ..then((songs) {
-        if (mounted && songs.isNotEmpty) {
-          unawaited(audioHandler.warmUpCandidateSongs(songs));
-        }
+        if (!mounted || songs.isEmpty) return;
+        final t = Timer(const Duration(milliseconds: 280), () {
+          if (mounted) {
+            unawaited(audioHandler.warmUpCandidateSongs(songs));
+          }
+        });
+        _staggerTimers.add(t);
       });
-    _popularAlbumsFuture = getPopularAlbumsAndSingles();
-    _popularRadioFuture = getPopularRadioStations();
-    _popularArtistsFuture = getPopularArtistsList();
     _commutePlaylistsFuture = getMoodPlaylists('Commute');
+    _suggestedPlaylistsFuture = _staggeredFetch(
+      const Duration(milliseconds: 250),
+      () => getPlaylists(playlistsNum: recommendedCubesNumber),
+    );
+    _trendingSongsFuture = _staggeredFetch(
+      const Duration(milliseconds: 250),
+      getTrendingSongs,
+    );
+    _popularAlbumsFuture = _staggeredFetch(
+      const Duration(milliseconds: 450),
+      getPopularAlbumsAndSingles,
+    );
+    _popularRadioFuture = _staggeredFetch(
+      const Duration(milliseconds: 450),
+      getPopularRadioStations,
+    );
+    _popularArtistsFuture = _staggeredFetch(
+      const Duration(milliseconds: 450),
+      getPopularArtistsList,
+    );
     externalRecommendations.addListener(_refreshRecommendedSongs);
     searchHistoryNotifier.addListener(_refreshRecommendedSongs);
     _mediaItemSub = audioHandler.mediaItem.listen(_updatePalette);
@@ -110,12 +167,102 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    for (final t in _staggerTimers) {
+      t.cancel();
+    }
+    _staggerTimers.clear();
     externalRecommendations.removeListener(_refreshRecommendedSongs);
     searchHistoryNotifier.removeListener(_refreshRecommendedSongs);
     _mediaItemSub?.cancel();
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
+    _loadingMoreRecommendedNotifier.dispose();
     _quickPicksPageController.dispose();
     _commutePageController.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (_selectedMood != null || !_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.maxScrollExtent > 0 && pos.pixels >= pos.maxScrollExtent - 350) {
+      _loadMoreRecommendedSongs();
+    }
+  }
+
+  Future<List> _loadInitialRecommendedSongs() async {
+    final epoch = ++_recommendedEpoch;
+    _extraRecommendedSongs.clear();
+    _loadedRecommendedIds.clear();
+    _usedRecommendedSeedIds.clear();
+    _recommendedSearchCursor = null;
+    _recommendedQueryIndex = 0;
+    _hasMoreRecommended = true;
+    _loadingMoreRecommendedNotifier.value = false;
+
+    final songs = await getRecommendedSongs();
+    if (mounted && epoch == _recommendedEpoch) {
+      _initialRecommendedSongs = List<dynamic>.from(songs);
+      for (final song in _initialRecommendedSongs) {
+        final id = song is Map ? (song['ytid']?.toString().trim() ?? '') : '';
+        if (id.isNotEmpty) {
+          _loadedRecommendedIds.add(id);
+        }
+      }
+    }
+    return songs;
+  }
+
+  Future<void> _loadMoreRecommendedSongs() async {
+    if (_selectedMood != null ||
+        _loadingMoreRecommendedNotifier.value ||
+        !_hasMoreRecommended ||
+        _initialRecommendedSongs.isEmpty) {
+      return;
+    }
+
+    final epoch = _recommendedEpoch;
+    _loadingMoreRecommendedNotifier.value = true;
+    try {
+      final result = await getMoreRecommendedSongs(
+        excludeYtIds: _loadedRecommendedIds,
+        usedSeedIds: _usedRecommendedSeedIds,
+        currentRecommendations: [
+          ..._initialRecommendedSongs,
+          ..._extraRecommendedSongs,
+        ],
+        searchCursor: _recommendedSearchCursor,
+        queryIndex: _recommendedQueryIndex,
+      );
+      if (!mounted || epoch != _recommendedEpoch) return;
+
+      final rawNext = result['songs'] as List<dynamic>? ?? const [];
+      final newSongs = <dynamic>[];
+      for (final song in rawNext) {
+        final id = song is Map ? (song['ytid']?.toString().trim() ?? '') : '';
+        if (id.isNotEmpty && _loadedRecommendedIds.add(id)) {
+          newSongs.add(song);
+        }
+      }
+
+      setState(() {
+        if (newSongs.isNotEmpty) {
+          _extraRecommendedSongs.addAll(newSongs);
+        }
+        final used = result['usedSeedIds'];
+        if (used is Iterable) {
+          _usedRecommendedSeedIds.addAll(used.map((e) => e.toString()));
+        }
+        _recommendedSearchCursor = result['nextSearchCursor'];
+        _recommendedQueryIndex =
+            (result['nextQueryIndex'] as int?) ?? _recommendedQueryIndex;
+        _hasMoreRecommended = (result['hasMore'] as bool?) ?? false;
+      });
+    } finally {
+      if (mounted && epoch == _recommendedEpoch) {
+        _loadingMoreRecommendedNotifier.value = false;
+      }
+    }
   }
 
   Future<void> _updatePalette(MediaItem? item) async {
@@ -123,14 +270,16 @@ class _HomePageState extends State<HomePage> {
       if (mounted) setState(() => _dynamicColor = null);
       return;
     }
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    if (!mounted) return;
     try {
       final palette = await PaletteGenerator.fromImageProvider(
         ResizeImage(
           NetworkImage(item!.artUri!.toString()),
-          width: 50,
-          height: 50,
+          width: 24,
+          height: 24,
         ),
-        maximumColorCount: 3,
+        maximumColorCount: 2,
         timeout: const Duration(seconds: 3),
       );
       if (mounted) {
@@ -144,7 +293,7 @@ class _HomePageState extends State<HomePage> {
   void _refreshRecommendedSongs() {
     if (!mounted) return;
     setState(() {
-      _recommendedSongsFuture = getRecommendedSongs()
+      _recommendedSongsFuture = _loadInitialRecommendedSongs()
         ..then((songs) {
           if (mounted && songs.isNotEmpty) {
             unawaited(
@@ -157,6 +306,15 @@ class _HomePageState extends State<HomePage> {
           }
         });
     });
+  }
+
+  Widget _sectionSliver(Widget child, {double bottomPadding = 24}) {
+    return SliverPadding(
+      padding: EdgeInsets.fromLTRB(16, 0, 16, bottomPadding),
+      sliver: SliverToBoxAdapter(
+        child: RepaintBoundary(child: child),
+      ),
+    );
   }
 
   @override
@@ -184,18 +342,20 @@ class _HomePageState extends State<HomePage> {
               right: 0,
               height: 420,
               child: IgnorePointer(
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 500),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        activeMoodColor.withOpacity(0.65),
-                        activeMoodColor.withOpacity(0.25),
-                        surfaceColor.withOpacity(0.0),
-                      ],
-                      stops: const [0.0, 0.45, 1.0],
+                child: RepaintBoundary(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 500),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          activeMoodColor.withOpacity(0.65),
+                          activeMoodColor.withOpacity(0.25),
+                          surfaceColor.withOpacity(0.0),
+                        ],
+                        stops: const [0.0, 0.45, 1.0],
+                      ),
                     ),
                   ),
                 ),
@@ -204,78 +364,117 @@ class _HomePageState extends State<HomePage> {
             SafeArea(
               bottom: false,
               child: CustomScrollView(
-              slivers: [
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                    child: Column(
+                controller: _scrollController,
+                slivers: [
+                  _sectionSliver(
+                    Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const SizedBox(height: 16),
                         _buildTopBar(context),
                         const SizedBox(height: 12),
                         _buildMoodChipsRow(),
-                        const SizedBox(height: 16),
-                        if (_selectedMood != null) ...[
-                          _buildMoodFeedSection(playlistHeight),
-                        ] else ...[
-                          ValueListenableBuilder<String?>(
-                            valueListenable: announcementURL,
-                            builder: (_, _url, __) {
-                              if (_url == null) return const SizedBox.shrink();
-                              final isSponsorshipAnnouncement =
-                                  isSponsorshipAnnouncementUrl(_url);
-                              final _message = isSponsorshipAnnouncement
-                                  ? context.l10n!.sponsorProject
-                                  : context.l10n!.newAnnouncement;
-                              final _icon = isSponsorshipAnnouncement
-                                  ? FluentIcons.heart_24_filled
-                                  : FluentIcons.megaphone_24_filled;
-
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 24.0),
-                                child: AnnouncementBox(
-                                  message: _message,
-                                  url: _url,
-                                  icon: _icon,
-                                  onDismiss: () async {
-                                    announcementURL.value = null;
-                                  },
-                                ),
-                              );
-                            },
-                          ),
-                          _buildQuickPicksSection(),
-                          const SizedBox(height: 24),
-                          _buildCommuteSection(),
-                          const SizedBox(height: 24),
-                          _buildSpeedDialSection(),
-                          const SizedBox(height: 24),
-                          _buildSuggestedPlaylists(playlistHeight),
-                          const SizedBox(height: 24),
-                          _buildTrendingSection(),
-                          const SizedBox(height: 24),
-                          _buildPopularAlbumsSection(),
-                          const SizedBox(height: 24),
-                          _buildPopularRadioSection(),
-                          const SizedBox(height: 24),
-                          _buildPopularArtistsSection(),
-                          const SizedBox(height: 24),
-                          _buildRecommendedSongsSection(),
-                        ],
-                        const MiniPlayerBottomSpace(),
                       ],
                     ),
+                    bottomPadding: 16,
                   ),
-                ),
-              ],
+                  if (_selectedMood != null) ...[
+                    _sectionSliver(
+                      _buildMoodFeedSection(playlistHeight),
+                      bottomPadding: 0,
+                    ),
+                  ] else ...[
+                    SliverToBoxAdapter(
+                      child: RepaintBoundary(
+                        child: ValueListenableBuilder<String?>(
+                          valueListenable: announcementURL,
+                          builder: (_, _url, __) {
+                            if (_url == null) return const SizedBox.shrink();
+                            final isSponsorshipAnnouncement =
+                                isSponsorshipAnnouncementUrl(_url);
+                            final _message = isSponsorshipAnnouncement
+                                ? context.l10n!.sponsorProject
+                                : context.l10n!.newAnnouncement;
+                            final _icon = isSponsorshipAnnouncement
+                                ? FluentIcons.heart_24_filled
+                                : FluentIcons.megaphone_24_filled;
+
+                            return Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                              child: AnnouncementBox(
+                                message: _message,
+                                url: _url,
+                                icon: _icon,
+                                onDismiss: () async {
+                                  announcementURL.value = null;
+                                },
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                    _sectionSliver(_buildQuickPicksSection()),
+                    _sectionSliver(_buildCommuteSection()),
+                    _sectionSliver(_buildSpeedDialSection()),
+                    _sectionSliver(_buildSuggestedPlaylists(playlistHeight)),
+                    _sectionSliver(_buildTrendingSection()),
+                    _sectionSliver(_buildPopularAlbumsSection()),
+                    _sectionSliver(_buildPopularRadioSection()),
+                    _sectionSliver(_buildPopularArtistsSection()),
+                    _sectionSliver(_buildRecommendedSongsSection(), bottomPadding: 0),
+                    if (_extraRecommendedSongs.isNotEmpty)
+                      SliverPadding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        sliver: Builder(
+                          builder: (context) {
+                            final allSongs = <dynamic>[
+                              ..._initialRecommendedSongs,
+                              ..._extraRecommendedSongs,
+                            ];
+                            return SliverList.builder(
+                              itemCount: _extraRecommendedSongs.length,
+                              itemBuilder: (context, index) =>
+                                  _buildRecommendedSongTile(
+                                    _extraRecommendedSongs[index],
+                                    _initialRecommendedSongs.length + index,
+                                    allSongs,
+                                  ),
+                            );
+                          },
+                        ),
+                      ),
+                    SliverToBoxAdapter(
+                      child: ValueListenableBuilder<bool>(
+                        valueListenable: _loadingMoreRecommendedNotifier,
+                        builder: (_, isLoadingMore, __) {
+                          if (!isLoadingMore) return const SizedBox.shrink();
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                            child: Center(
+                              child: SizedBox(
+                                height: 28,
+                                width: 28,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                  color: theme.colorScheme.primary,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                  const SliverMiniPlayerBottomSpace(),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
-    ),
-  );
-}
+    );
+  }
 
   Widget _buildMoodChipsRow() {
     const moods = ['Podcasts', 'Romance', 'Feel good', 'Work out', 'Relax', 'Energize'];
@@ -565,14 +764,8 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         const SizedBox(height: 16),
-        ListView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: 4,
-          padding: EdgeInsets.zero,
-          itemBuilder: (context, index) {
-            return const SongBarSkeleton();
-          },
+        Column(
+          children: List.generate(4, (_) => const SongBarSkeleton()),
         ),
       ],
     );
@@ -1505,14 +1698,8 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         const SizedBox(height: 16),
-        ListView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: 4,
-          padding: EdgeInsets.zero,
-          itemBuilder: (context, index) {
-            return const SongBarSkeleton();
-          },
+        Column(
+          children: List.generate(4, (_) => const SongBarSkeleton()),
         ),
       ],
     );
@@ -1538,11 +1725,15 @@ class _HomePageState extends State<HomePage> {
             ),
             TextButton(
               onPressed: () {
+                final combined = <dynamic>[
+                  ...data,
+                  ..._extraRecommendedSongs,
+                ];
                 context.push(
                   '/home/playlist_data',
                   extra: {
                     'title': 'Recommended for you',
-                    'list': data,
+                    'list': combined,
                   },
                 );
               },
@@ -1563,14 +1754,15 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         const SizedBox(height: 16),
-        ListView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: data.length,
-          padding: EdgeInsets.zero,
-          itemBuilder: (context, index) {
-            return _buildRecommendedSongTile(data[index], index, data);
-          },
+        Column(
+          children: [
+            for (var index = 0; index < data.length; index++)
+              _buildRecommendedSongTile(
+                data[index],
+                index,
+                <dynamic>[...data, ..._extraRecommendedSongs],
+              ),
+          ],
         ),
       ],
     );
@@ -1747,7 +1939,9 @@ class _HomePageState extends State<HomePage> {
                 itemBuilder: (context, index) {
                   return Padding(
                     padding: const EdgeInsets.only(right: 12),
-                    child: _CommuteMixCard(playlist: items[index]),
+                    child: RepaintBoundary(
+                      child: _CommuteMixCard(playlist: items[index]),
+                    ),
                   );
                 },
               ),
@@ -1785,10 +1979,12 @@ class _CommuteMixCardState extends State<_CommuteMixCard> {
   Future<void> _extractTint() async {
     final imageUrl = widget.playlist['image']?.toString() ?? '';
     if (imageUrl.isEmpty) return;
+    await Future<void>.delayed(const Duration(milliseconds: 160));
+    if (!mounted) return;
     try {
       final palette = await PaletteGenerator.fromImageProvider(
-        ResizeImage(NetworkImage(imageUrl), width: 48, height: 48),
-        maximumColorCount: 3,
+        ResizeImage(NetworkImage(imageUrl), width: 24, height: 24),
+        maximumColorCount: 2,
         timeout: const Duration(seconds: 3),
       );
       final color = palette.dominantColor?.color ?? palette.vibrantColor?.color;
@@ -1852,6 +2048,8 @@ class _CommuteMixCardState extends State<_CommuteMixCard> {
                               height: 150,
                               fit: BoxFit.cover,
                               memCacheWidth: 360,
+                              fadeInDuration: Duration.zero,
+                              fadeOutDuration: Duration.zero,
                             )
                           : Container(
                               width: 150,
@@ -2034,6 +2232,8 @@ class _CommuteMixCardState extends State<_CommuteMixCard> {
                       height: 44,
                       fit: BoxFit.cover,
                       memCacheWidth: 132,
+                      fadeInDuration: Duration.zero,
+                      fadeOutDuration: Duration.zero,
                     )
                   : Container(
                       width: 44,

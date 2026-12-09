@@ -30,6 +30,9 @@ class ChannelAboutPage extends YoutubePage<_InitialData> {
   ///
   List<ChannelLink> get channelLinks => initialData.channelLinks;
 
+  /// InitialData
+  ChannelAboutPage.id(super.initialData) : super.fromInitialData();
+
   ///
   ChannelAboutPage.parse(String raw)
       : super(parser.parse(raw), (root) => _InitialData(root));
@@ -40,9 +43,8 @@ class ChannelAboutPage extends YoutubePage<_InitialData> {
 
     return retry(httpClient, () async {
       final raw = await httpClient.getString(url);
-      final result = ChannelAboutPage.parse(raw);
-
-      return result;
+      final initialJson = await YoutubePage.extractInitialDataAsync(raw);
+      return ChannelAboutPage.id(_InitialData(initialJson));
     });
   }
 
@@ -55,9 +57,8 @@ class ChannelAboutPage extends YoutubePage<_InitialData> {
 
     return retry(httpClient, () async {
       final raw = await httpClient.getString(url);
-      final result = ChannelAboutPage.parse(raw);
-
-      return result;
+      final initialJson = await YoutubePage.extractInitialDataAsync(raw);
+      return ChannelAboutPage.id(_InitialData(initialJson));
     });
   }
 }

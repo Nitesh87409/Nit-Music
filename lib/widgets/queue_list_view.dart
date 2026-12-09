@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:musify/extensions/l10n.dart';
@@ -10,7 +9,7 @@ import 'package:musify/main.dart';
 import 'package:musify/utilities/formatter.dart';
 import 'package:musify/utilities/playlist_dialogs.dart';
 import 'package:musify/widgets/confirmation_dialog.dart';
-import 'package:musify/widgets/no_artwork_cube.dart';
+import 'package:musify/widgets/song_artwork.dart';
 
 class QueueWidget extends StatefulWidget {
   const QueueWidget({super.key, this.isBottomSheet = false});
@@ -510,6 +509,13 @@ class _ArtworkThumbnail extends StatelessWidget {
     const thumbWidth = 72.0;
     const thumbHeight = 40.0;
     final artworkPath = song['artworkPath'] as String?;
+    final candidateUrls = <String?>[
+      song['image']?.toString(),
+      song['lowResImage']?.toString(),
+      song['highResImage']?.toString(),
+    ];
+    final ytid = song['ytid']?.toString();
+
     if (artworkPath != null && artworkPath.isNotEmpty) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(radius),
@@ -518,53 +524,27 @@ class _ArtworkThumbnail extends StatelessWidget {
           width: thumbWidth,
           height: thumbHeight,
           fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => _fallback(thumbWidth, thumbHeight),
+          errorBuilder: (_, __, ___) => FallbackNetworkArtwork(
+            urls: candidateUrls,
+            ytid: ytid,
+            width: thumbWidth,
+            height: thumbHeight,
+            borderRadius: radius,
+            placeholderColor: colorScheme.surfaceContainerHighest,
+          ),
         ),
       );
     }
-    final imageUrl =
-        song['image']?.toString() ??
-        song['highResImage']?.toString() ??
-        song['lowResImage']?.toString() ??
-        '';
-    if (imageUrl.isEmpty) return _fallback(thumbWidth, thumbHeight);
-    return CachedNetworkImage(
+
+    return FallbackNetworkArtwork(
+      urls: candidateUrls,
+      ytid: ytid,
       width: thumbWidth,
       height: thumbHeight,
-      imageUrl: imageUrl,
-      memCacheWidth: (thumbWidth * MediaQuery.devicePixelRatioOf(context)).round(),
-      imageBuilder: (_, imageProvider) => ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
-        child: Image(
-          image: imageProvider,
-          width: thumbWidth,
-          height: thumbHeight,
-          fit: BoxFit.cover,
-        ),
-      ),
-      placeholder: (_, __) => _loading(thumbWidth, thumbHeight),
-      errorWidget: (_, __, ___) => _fallback(thumbWidth, thumbHeight),
+      borderRadius: radius,
+      placeholderColor: colorScheme.surfaceContainerHighest,
     );
   }
-
-  Widget _fallback(double width, double height) => SizedBox(
-    width: width,
-    height: height,
-    child: NullArtworkWidget(
-      size: height,
-      borderRadius: radius,
-      iconSize: height * 0.48,
-    ),
-  );
-
-  Widget _loading(double width, double height) => Container(
-    width: width,
-    height: height,
-    decoration: BoxDecoration(
-      color: colorScheme.surfaceContainerHighest,
-      borderRadius: BorderRadius.circular(radius),
-    ),
-  );
 }
 
 class _DismissBackground extends StatelessWidget {

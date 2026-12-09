@@ -129,12 +129,86 @@ void main() {
       expect(controller.value, 1.0);
       expect(find.byKey(const Key('expanded_card')), findsOneWidget);
     });
+
+    testWidgets(
+      'collapses expanded overlay cleanly when isVisible becomes false',
+      (tester) async {
+        late AnimationController controller;
+        final isVisible = ValueNotifier<bool>(true);
+        addTearDown(isVisible.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ValueListenableBuilder<bool>(
+                valueListenable: isVisible,
+                builder: (context, visible, _) {
+                  return _OverlayHarness(
+                    isVisible: visible,
+                    onCreated: (c) => controller = c,
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(controller.value, 1.0);
+        expect(find.byKey(const Key('expanded_card')), findsOneWidget);
+
+        isVisible.value = false;
+        await tester.pumpAndSettle();
+
+        expect(controller.value, 0.0);
+        expect(find.byKey(const Key('expanded_card')), findsNothing);
+        expect(find.byKey(const Key('mini_card')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'resets expanded overlay immediately when hidden inside disabled TickerMode',
+      (tester) async {
+        late AnimationController controller;
+        final isVisible = ValueNotifier<bool>(true);
+        addTearDown(isVisible.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: TickerMode(
+                enabled: false,
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: isVisible,
+                  builder: (context, visible, _) {
+                    return _OverlayHarness(
+                      isVisible: visible,
+                      onCreated: (c) => controller = c,
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(controller.value, 1.0);
+
+        isVisible.value = false;
+        await tester.pump();
+        await tester.pump();
+
+        expect(controller.value, 0.0);
+        expect(find.byKey(const Key('expanded_card')), findsNothing);
+      },
+    );
   });
 }
 
 class _OverlayHarness extends StatefulWidget {
-  const _OverlayHarness({required this.onCreated});
+  const _OverlayHarness({required this.onCreated, this.isVisible = true});
   final ValueChanged<AnimationController> onCreated;
+  final bool isVisible;
 
   @override
   State<_OverlayHarness> createState() => _OverlayHarnessState();
@@ -165,7 +239,7 @@ class _OverlayHarnessState extends State<_OverlayHarness>
   Widget build(BuildContext context) {
     return SlidingPlayerOverlay(
       animationController: _controller,
-      isVisible: true,
+      isVisible: widget.isVisible,
       bottomMargin: 56,
       miniPlayerBuilder: (onTap) => GestureDetector(
         key: const Key('mini_card'),

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:collection/collection.dart';
 import 'package:http/http.dart' as http;
@@ -11,6 +12,13 @@ import '../retry.dart';
 import '../videos/streams/mixins/hls_stream_info.dart';
 import '../videos/streams/streams.dart';
 import 'hls_manifest.dart';
+
+Future<JsonMap> decodeJsonMapAsync(String body) {
+  if (body.length > 16384) {
+    return Isolate.run(() => json.decode(body) as JsonMap);
+  }
+  return Future.value(json.decode(body) as JsonMap);
+}
 
 /// HttpClient wrapper for YouTube
 class YoutubeHttpClient extends http.BaseClient {
@@ -338,7 +346,7 @@ class YoutubeHttpClient extends http.BaseClient {
       //final now = DateTime.now();
       //_log(raw.body,
       //    '${now.minute}.${now.second}.${now.millisecond}-$action-POST');
-      return json.decode(raw.body);
+      return decodeJsonMapAsync(raw.body);
     });
   }
 

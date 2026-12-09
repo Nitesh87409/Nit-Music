@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_flip_card/flutter_flip_card.dart';
 import 'package:musify/main.dart';
 import 'package:musify/models/position_data.dart';
+import 'package:musify/services/lyrics_service.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/widgets/song_artwork.dart';
 import 'package:musify/widgets/synced_lyrics_widget.dart';
@@ -80,9 +81,29 @@ class _NowPlayingArtworkState extends State<NowPlayingArtwork>
   int _pendingSwipeDirection = 0;
   int? _queuedEntryDirection;
   Timer? _fallbackSnapTimer;
+  int _lyricsEpoch = 0;
 
   String _trackKey(MediaItem item) =>
       item.extras?['ytid']?.toString() ?? item.id;
+
+  void _scheduleLyricsCheck() {
+    final epoch = ++_lyricsEpoch;
+    final title = widget.metadata.title;
+    final artist = widget.metadata.artist;
+    final duration = widget.metadata.duration;
+    unawaited(
+      Future<void>.microtask(() async {
+        if (!mounted || epoch != _lyricsEpoch) return;
+        LyricsService.setActiveTrack(title, artist);
+        if (offlineMode.value) return;
+        await LyricsService.fetchLyrics(
+          trackName: title,
+          artistName: artist,
+          duration: duration,
+        );
+      }),
+    );
+  }
 
   @override
   void initState() {
@@ -91,11 +112,16 @@ class _NowPlayingArtworkState extends State<NowPlayingArtwork>
       ..addListener(_onSlideTick)
       ..addStatusListener(_onSlideStatusChanged);
     _slideAnimation = const AlwaysStoppedAnimation<double>(0);
+    _scheduleLyricsCheck();
   }
 
   @override
   void didUpdateWidget(covariant NowPlayingArtwork oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.metadata.title != widget.metadata.title ||
+        oldWidget.metadata.artist != widget.metadata.artist) {
+      _scheduleLyricsCheck();
+    }
     if (_trackKey(widget.metadata) != _trackKey(oldWidget.metadata) &&
         _pendingSwipeDirection != 0) {
       _fallbackSnapTimer?.cancel();
@@ -326,44 +352,67 @@ class _NowPlayingArtworkState extends State<NowPlayingArtwork>
         offset: Offset(_dragOffsetX, 0),
         child: Opacity(
           opacity: _currentOpacity(artworkWidth),
-          child: FlipCard(
-            rotateSide: RotateSide.right,
-            onTapFlipping: !offlineMode.value,
-            controller: widget.lyricsController,
-            frontWidget: widget.enableHero
-                ? Hero(tag: 'now_playing_artwork', child: frontArtwork)
-                : frontArtwork,
-            backWidget: Container(
-              width: artworkWidth,
-              height: artworkHeight,
-              decoration: BoxDecoration(
-                color: colorScheme.secondaryContainer,
-                borderRadius: BorderRadius.circular(borderRadius),
-                boxShadow: [
-                  BoxShadow(
-                    color:
-                        (widget.dominantColor ??
-                                Theme.of(context).colorScheme.primary)
-                            .withValues(alpha: 0.4),
-                    blurRadius: 40,
-                    offset: const Offset(0, 4),
-                    spreadRadius: 4,
+          child: ValueListenableBuilder<String?>(
+            valueListenable: LyricsService.availableLyricsKeyNotifier,
+            builder: (context, availableKey, _) {
+              final trackKey = LyricsService.trackKeyFor(
+                widget.metadata.title,
+                widget.metadata.artist,
+              );
+              final hasLyrics = !offlineMode.value && availableKey == trackKey;
+              if (!hasLyrics &&
+                  widget.lyricsController.state != null &&
+                  !widget.lyricsController.state!.isFront) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted &&
+                      widget.lyricsController.state != null &&
+                      !widget.lyricsController.state!.isFront) {
+                    widget.lyricsController.flipcard();
+                  }
+                });
+              }
+
+              return FlipCard(
+                rotateSide: RotateSide.right,
+                onTapFlipping: hasLyrics,
+                controller: widget.lyricsController,
+                frontWidget: widget.enableHero
+                    ? Hero(tag: 'now_playing_artwork', child: frontArtwork)
+                    : frontArtwork,
+                backWidget: Container(
+                  width: artworkWidth,
+                  height: artworkHeight,
+                  decoration: BoxDecoration(
+                    color: colorScheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(borderRadius),
+                    boxShadow: [
+                      BoxShadow(
+                        color:
+                            (widget.dominantColor ??
+                                    Theme.of(context).colorScheme.primary)
+                                .withValues(alpha: 0.4),
+                        blurRadius: 40,
+                        offset: const Offset(0, 4),
+                        spreadRadius: 4,
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              child: SyncedLyricsWidget(
-                positionDataStream:
-                    widget.positionDataStream ?? audioHandler.positionDataStream,
-                trackName: widget.metadata.title,
-                artistName: widget.metadata.artist,
-                duration: widget.metadata.duration,
-                width: artworkWidth,
-                height: artworkHeight,
-                onSeek: (position) {
-                  audioHandler.seek(position);
-                },
-              ),
-            ),
+                  child: SyncedLyricsWidget(
+                    positionDataStream:
+                        widget.positionDataStream ??
+                        audioHandler.positionDataStream,
+                    trackName: widget.metadata.title,
+                    artistName: widget.metadata.artist,
+                    duration: widget.metadata.duration,
+                    width: artworkWidth,
+                    height: artworkHeight,
+                    onSeek: (position) {
+                      audioHandler.seek(position);
+                    },
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ),

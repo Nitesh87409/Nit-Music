@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_flip_card/flutter_flip_card.dart';
@@ -18,6 +17,7 @@ import 'package:musify/widgets/now_playing/now_playing_options_menu.dart';
 import 'package:musify/widgets/now_playing/now_playing_artwork.dart';
 import 'package:musify/widgets/now_playing/now_playing_controls.dart';
 import 'package:musify/widgets/queue_list_view.dart';
+import 'package:musify/widgets/song_artwork.dart';
 
 import 'package:palette_generator/palette_generator.dart';
 
@@ -176,7 +176,45 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 stream: audioHandler.mediaItem,
                 builder: (context, snapshot) {
                   if (snapshot.data == null || !snapshot.hasData) {
-                    return const Center(child: CircularProgressIndicator());
+                    if (widget.isOverlay) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted &&
+                            (widget.overlayAnimation?.value ?? 0) > 0 &&
+                            audioHandler.mediaItem.value == null) {
+                          widget.onClose?.call();
+                        }
+                      });
+                    }
+                    return Column(
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 12, top: 8),
+                            child: IconButton(
+                              tooltip: context.l10n!.back,
+                              icon: Icon(
+                                widget.isOverlay
+                                    ? FluentIcons.chevron_down_24_regular
+                                    : FluentIcons.arrow_left_24_regular,
+                                color: colorScheme.onSurface,
+                              ),
+                              onPressed: () {
+                                if (widget.isOverlay &&
+                                    widget.onClose != null) {
+                                  widget.onClose!();
+                                } else {
+                                  popActiveRouteSafely(context);
+                                }
+                              },
+                            ),
+                          ),
+                        ),
+                        const Expanded(
+                          child: Center(child: CircularProgressIndicator()),
+                        ),
+                      ],
+                    );
                   }
                   final metadata = snapshot.data!;
                     final blendedTop = _vibrantColor != null
@@ -386,6 +424,7 @@ class _DesktopLayout extends StatelessWidget {
                       adjustedIconSize: adjustedIconSize,
                       adjustedMiniIconSize: adjustedMiniIconSize,
                       metadata: metadata,
+                      onLyricsPressed: lyricsController.flipcard,
                     ),
                   ),
                 const SizedBox(height: 16),
@@ -463,6 +502,7 @@ class _MobileLayout extends StatelessWidget {
                         adjustedIconSize: adjustedIconSize,
                         adjustedMiniIconSize: adjustedMiniIconSize,
                         metadata: metadata,
+                        onLyricsPressed: lyricsController.flipcard,
                       ),
                     ),
                   const Spacer(),
@@ -512,6 +552,7 @@ class _MobileLayout extends StatelessWidget {
                       adjustedIconSize: adjustedIconSize,
                       adjustedMiniIconSize: adjustedMiniIconSize,
                       metadata: metadata,
+                      onLyricsPressed: lyricsController.flipcard,
                     ),
                   ),
                 const SizedBox(height: 8),
@@ -761,10 +802,12 @@ class _ExpandableUpNextSheetState extends State<_ExpandableUpNextSheet> {
         item.artUri?.scheme == 'file' &&
         artworkPath != null &&
         artworkPath.isNotEmpty;
-    final imageUrl =
-        item.extras?['highResImage']?.toString() ??
-        item.artUri?.toString() ??
-        '';
+    final candidateUrls = <String?>[
+      item.extras?['lowResImage']?.toString(),
+      if (!isLocal) item.artUri?.toString(),
+      item.extras?['highResImage']?.toString(),
+    ];
+    final ytid = item.extras?['ytid']?.toString();
     final subtitle = _formatItemSubtitle(item);
 
     return Material(
@@ -785,24 +828,24 @@ class _ExpandableUpNextSheetState extends State<_ExpandableUpNextSheet> {
                         width: 56,
                         height: 32,
                         fit: BoxFit.cover,
-                      )
-                    : imageUrl.isNotEmpty
-                    ? CachedNetworkImage(
-                        imageUrl: imageUrl,
-                        width: 56,
-                        height: 32,
-                        fit: BoxFit.cover,
-                        memCacheWidth: 168,
-                      )
-                    : Container(
-                        width: 56,
-                        height: 32,
-                        color: colorScheme.surfaceContainerHighest,
-                        child: Icon(
-                          FluentIcons.music_note_1_24_regular,
-                          size: 16,
-                          color: colorScheme.onSurfaceVariant,
+                        errorBuilder: (_, __, ___) => FallbackNetworkArtwork(
+                          urls: candidateUrls,
+                          ytid: ytid,
+                          width: 56,
+                          height: 32,
+                          borderRadius: 6,
+                          iconSize: 16,
+                          placeholderColor: colorScheme.surfaceContainerHighest,
                         ),
+                      )
+                    : FallbackNetworkArtwork(
+                        urls: candidateUrls,
+                        ytid: ytid,
+                        width: 56,
+                        height: 32,
+                        borderRadius: 6,
+                        iconSize: 16,
+                        placeholderColor: colorScheme.surfaceContainerHighest,
                       ),
               ),
               const SizedBox(width: 10),

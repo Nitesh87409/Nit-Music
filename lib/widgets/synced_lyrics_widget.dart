@@ -32,6 +32,7 @@ class _SyncedLyricsWidgetState extends State<SyncedLyricsWidget> {
   List<LrcLine>? _lyrics;
   final ScrollController _scrollController = ScrollController();
   int _currentIndex = -1;
+  int _fetchEpoch = 0;
 
   @override
   void initState() {
@@ -42,32 +43,46 @@ class _SyncedLyricsWidgetState extends State<SyncedLyricsWidget> {
   @override
   void didUpdateWidget(covariant SyncedLyricsWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.trackName != widget.trackName) {
+    if (oldWidget.trackName != widget.trackName ||
+        oldWidget.artistName != widget.artistName) {
       _fetchLyrics();
     }
   }
 
   Future<void> _fetchLyrics() async {
+    final epoch = ++_fetchEpoch;
+    final trackName = widget.trackName;
+    final artistName = widget.artistName;
+
     setState(() {
       _isLoading = true;
       _error = null;
       _lyrics = null;
       _currentIndex = -1;
     });
-    
+
+    await Future<void>.microtask(() {
+      if (mounted && epoch == _fetchEpoch) {
+        LyricsService.setActiveTrack(trackName, artistName);
+      }
+    });
+    if (!mounted || epoch != _fetchEpoch) return;
+
     final result = await LyricsService.fetchLyrics(
-      trackName: widget.trackName,
-      artistName: widget.artistName,
+      trackName: trackName,
+      artistName: artistName,
       duration: widget.duration,
     );
 
-    if (mounted) {
+    if (mounted && epoch == _fetchEpoch) {
       setState(() {
         _isLoading = false;
-        if (result != null && result['syncedLyrics'] != null) {
-          _lyrics = parseLrc(result['syncedLyrics'] as String);
-        } else if (result != null && result['plainLyrics'] != null) {
-          _lyrics = (result['plainLyrics'] as String)
+        final synced = result?['syncedLyrics']?.toString() ?? '';
+        final plain = result?['plainLyrics']?.toString() ?? '';
+        if (synced.trim().isNotEmpty) {
+          _lyrics = parseLrc(synced);
+        } else if (plain.trim().isNotEmpty) {
+          _lyrics = plain
               .split('\n')
               .map((e) => LrcLine(Duration.zero, e))
               .toList();

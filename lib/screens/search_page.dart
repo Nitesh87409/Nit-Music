@@ -502,6 +502,14 @@ class _SearchPageState extends State<SearchPage> {
   // Smart recommendations
   List<dynamic> _recommendations = [];
   bool _isLoadingRecommendations = true;
+  final ValueNotifier<bool> _loadingMoreRecommendationsNotifier = ValueNotifier(
+    false,
+  );
+  final Set<String> _loadedRecommendationIds = {};
+  final Set<String> _usedRecommendationSeedIds = {};
+  dynamic _recommendationsSearchCursor;
+  int _recommendationsQueryIndex = 0;
+  bool _hasMoreRecommendations = true;
 
   // History visibility (Google-style: show only on focus)
   bool _isHistoryVisible = false;
@@ -646,7 +654,12 @@ class _SearchPageState extends State<SearchPage> {
     if (!_scrollController.hasClients) return;
     final pos = _scrollController.position;
     if (pos.maxScrollExtent > 0 && pos.pixels >= pos.maxScrollExtent - 350) {
-      _loadMoreSongs();
+      if (_hasSearchResults) {
+        _loadMoreSongs();
+      } else if (_suggestionsNotifier.value.isEmpty &&
+          !_isLoadingRecommendations) {
+        _loadMoreRecommendations();
+      }
     }
   }
 
@@ -702,7 +715,19 @@ class _SearchPageState extends State<SearchPage> {
       final results = await getRecommendedSongs();
       if (mounted) {
         setState(() {
-          _recommendations = results;
+          _recommendations = List<dynamic>.from(results);
+          _loadedRecommendationIds
+            ..clear()
+            ..addAll(
+              _recommendations
+                  .whereType<Map>()
+                  .map((s) => s['ytid']?.toString().trim() ?? '')
+                  .where((id) => id.isNotEmpty),
+            );
+          _usedRecommendationSeedIds.clear();
+          _recommendationsSearchCursor = null;
+          _recommendationsQueryIndex = 0;
+          _hasMoreRecommendations = true;
           _isLoadingRecommendations = false;
         });
         if (results.isNotEmpty) {
@@ -720,6 +745,53 @@ class _SearchPageState extends State<SearchPage> {
         setState(() {
           _isLoadingRecommendations = false;
         });
+      }
+    }
+  }
+
+  Future<void> _loadMoreRecommendations() async {
+    if (_loadingMoreRecommendationsNotifier.value ||
+        !_hasMoreRecommendations ||
+        _isLoadingRecommendations) {
+      return;
+    }
+
+    _loadingMoreRecommendationsNotifier.value = true;
+    try {
+      final result = await getMoreRecommendedSongs(
+        excludeYtIds: _loadedRecommendationIds,
+        usedSeedIds: _usedRecommendationSeedIds,
+        currentRecommendations: _recommendations,
+        searchCursor: _recommendationsSearchCursor,
+        queryIndex: _recommendationsQueryIndex,
+      );
+      if (!mounted) return;
+
+      final rawNext = result['songs'] as List<dynamic>? ?? const [];
+      final newSongs = <dynamic>[];
+      for (final song in rawNext) {
+        final id = song is Map ? (song['ytid']?.toString().trim() ?? '') : '';
+        if (id.isNotEmpty && _loadedRecommendationIds.add(id)) {
+          newSongs.add(song);
+        }
+      }
+
+      setState(() {
+        if (newSongs.isNotEmpty) {
+          _recommendations.addAll(newSongs);
+        }
+        final used = result['usedSeedIds'];
+        if (used is Iterable) {
+          _usedRecommendationSeedIds.addAll(used.map((e) => e.toString()));
+        }
+        _recommendationsSearchCursor = result['nextSearchCursor'];
+        _recommendationsQueryIndex =
+            (result['nextQueryIndex'] as int?) ?? _recommendationsQueryIndex;
+        _hasMoreRecommendations = (result['hasMore'] as bool?) ?? false;
+      });
+    } finally {
+      if (mounted) {
+        _loadingMoreRecommendationsNotifier.value = false;
       }
     }
   }
@@ -755,6 +827,7 @@ class _SearchPageState extends State<SearchPage> {
     _inputNode.dispose();
     _fetchingSongs.dispose();
     _loadingMoreSongsNotifier.dispose();
+    _loadingMoreRecommendationsNotifier.dispose();
     _suggestionsNotifier.dispose();
     _debounce?.cancel();
     super.dispose();
@@ -1146,7 +1219,7 @@ class _SearchPageState extends State<SearchPage> {
           ],
         ),
       ),
-      ..._buildRecommendationSlivers(),
+      ..._buildRecommendationSlivers(primaryColor),
     ];
   }
 
@@ -1324,8 +1397,35 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
+  Widget _buildLoadMoreSliver(
+    ValueNotifier<bool> notifier,
+    Color primaryColor,
+  ) {
+    return SliverToBoxAdapter(
+      child: ValueListenableBuilder<bool>(
+        valueListenable: notifier,
+        builder: (_, isLoadingMore, __) {
+          if (!isLoadingMore) return const SizedBox.shrink();
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 20),
+            child: Center(
+              child: SizedBox(
+                height: 30,
+                width: 30,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.5,
+                  color: primaryColor,
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   // ─── Smart Recommendations Section ───
-  List<Widget> _buildRecommendationSlivers() {
+  List<Widget> _buildRecommendationSlivers(Color primaryColor) {
     if (_isLoadingRecommendations) {
       return [
         SliverList.builder(
@@ -1345,7 +1445,7 @@ class _SearchPageState extends State<SearchPage> {
         itemBuilder: (context, index) => SongBar(
           _recommendations[index],
           true,
-          key: ValueKey('rec_song_$index'),
+          key: listItemKey('rec_song', index, _recommendations[index]),
           showMusicDuration: true,
           backgroundColor: Colors.transparent,
           borderRadius: BorderRadius.zero,
@@ -1355,6 +1455,7 @@ class _SearchPageState extends State<SearchPage> {
           ),
         ),
       ),
+      _buildLoadMoreSliver(_loadingMoreRecommendationsNotifier, primaryColor),
     ];
   }
 
@@ -1473,27 +1574,7 @@ class _SearchPageState extends State<SearchPage> {
       );
 
       slivers.add(
-        SliverToBoxAdapter(
-          child: ValueListenableBuilder<bool>(
-            valueListenable: _loadingMoreSongsNotifier,
-            builder: (_, isLoadingMore, __) {
-              if (!isLoadingMore) return const SizedBox.shrink();
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 20),
-                child: Center(
-                  child: SizedBox(
-                    height: 30,
-                    width: 30,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      color: primaryColor,
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
+        _buildLoadMoreSliver(_loadingMoreSongsNotifier, primaryColor),
       );
     }
 

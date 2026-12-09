@@ -1,4 +1,7 @@
+import 'dart:isolate';
+
 import 'package:html/dom.dart';
+import 'package:html/parser.dart' as parser;
 import 'package:meta/meta.dart';
 
 import '../../../youtube_explode_dart.dart';
@@ -38,4 +41,44 @@ abstract class YoutubePage<T extends InitialData> {
   YoutubePage.fromInitialData(this._defaultInitialData)
       : initialDataBuilder = null,
         root = null;
+
+  /// Extracts `ytInitialData` JSON map off the main UI isolate for large HTML responses.
+  static Future<JsonMap> extractInitialDataAsync(String raw) {
+    if (raw.length < 16384) {
+      return Future.value(extractInitialDataSync(raw));
+    }
+    return Isolate.run(() => extractInitialDataSync(raw));
+  }
+
+  /// Extracts `ytInitialData` JSON map synchronously, avoiding full DOM parse when `<script>` matches.
+  static JsonMap extractInitialDataSync(String raw) {
+    const markers = ['var ytInitialData = ', 'window["ytInitialData"] ='];
+    for (final marker in markers) {
+      var searchFrom = 0;
+      while (true) {
+        final idx = raw.indexOf(marker, searchFrom);
+        if (idx == -1) break;
+        final scriptEnd = raw.indexOf('</script>', idx);
+        final slice = scriptEnd != -1
+            ? raw.substring(idx, scriptEnd)
+            : raw.substring(idx);
+        final parsed = slice.extractJson(marker);
+        if (parsed != null) return parsed;
+        searchFrom = idx + marker.length;
+      }
+    }
+
+    final doc = parser.parse(raw);
+    final scriptText = doc
+        .querySelectorAll('script')
+        .map((e) => e.text)
+        .toList(growable: false);
+    return scriptText.extractGenericData(
+      markers,
+      (root) => root,
+      () => TransientFailureException(
+        'Failed to retrieve initial data from HTML, please report this to the project GitHub page.',
+      ),
+    );
+  }
 }

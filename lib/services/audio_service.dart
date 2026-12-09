@@ -106,6 +106,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
   bool _isLoadingRecommended = false;
   bool _pendingQueueRefill = false;
   bool _pendingQueueRefillForce = false;
+  bool _playInsertedNextOnRefill = false;
   int _queueGeneration = 0;
   final ValueNotifier<bool> isLoadingMoreUpNext = ValueNotifier<bool>(false);
 
@@ -1586,13 +1587,16 @@ class MusifyAudioHandler extends BaseAudioHandler {
   Future<void> _insertRecommendedBatch(List<dynamic> songs) async {
     try {
       final insertStartIndex = _queueList.length;
+      final requestedNext = _playInsertedNextOnRefill;
+      _playInsertedNextOnRefill = false;
       final shouldPlayInserted =
-          playNextSongAutomatically.value &&
-          !sleepTimerExpired &&
-          _currentLoadingIndex == -1 &&
-          audioPlayer.processingState == ProcessingState.completed &&
-          _queueList.isNotEmpty &&
-          _currentQueueIndex == _queueList.length - 1;
+          requestedNext ||
+          (playNextSongAutomatically.value &&
+              !sleepTimerExpired &&
+              _currentLoadingIndex == -1 &&
+              audioPlayer.processingState == ProcessingState.completed &&
+              _queueList.isNotEmpty &&
+              _currentQueueIndex == _queueList.length - 1);
 
       var insertedAny = false;
       for (final raw in songs) {
@@ -1630,6 +1634,13 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   void _addToHistory(Map song) {
     try {
+      final ytid = song['ytid']?.toString();
+      if (_historyList.isNotEmpty &&
+          ytid != null &&
+          ytid.isNotEmpty &&
+          _historyList.first['ytid']?.toString() == ytid) {
+        return;
+      }
       _historyList.insert(0, cloneMap(song));
 
       if (_historyList.length > _maxHistorySize) {
@@ -1731,6 +1742,19 @@ class MusifyAudioHandler extends BaseAudioHandler {
     try {
       int? replaceTransitionId;
       if (replace) {
+        final outgoingSong = currentSong;
+        final targetIndex =
+            (startIndex != null && startIndex >= 0 && startIndex < songs.length)
+            ? startIndex
+            : 0;
+        final incomingStartYtid = songs.isNotEmpty
+            ? songs[targetIndex]['ytid']?.toString()
+            : null;
+        if (outgoingSong != null &&
+            outgoingSong['ytid']?.toString() != incomingStartYtid) {
+          _addToHistory(outgoingSong);
+        }
+        _playInsertedNextOnRefill = false;
         _cancelPendingErrorRetry();
         _lastRecoveredAsyncErrorYtid = null;
         _queueList.clear();
@@ -2125,6 +2149,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
 
     // Start new transition
+    _playInsertedNextOnRefill = false;
     _cancelPendingErrorRetry();
     _lastRecoveredAsyncErrorYtid = null;
     _songTransitionCounter++;
@@ -2329,7 +2354,11 @@ class MusifyAudioHandler extends BaseAudioHandler {
       ? _queueList[_currentQueueIndex]
       : null;
 
-  bool get hasNext => _currentQueueIndex < _queueList.length - 1;
+  bool get hasNext =>
+      _currentQueueIndex < _queueList.length - 1 ||
+      (playNextSongAutomatically.value &&
+          !offlineMode.value &&
+          _queueList.isNotEmpty);
 
   bool get hasPrevious => _currentQueueIndex > 0 || _historyList.isNotEmpty;
 
@@ -3891,9 +3920,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
         } finally {
           _tasteManualSkipPending = false;
         }
-      } else if (playNextSongAutomatically.value) {
+      } else if (playNextSongAutomatically.value && !offlineMode.value) {
         // At end of queue with auto-play enabled - trigger background fetch
-        unawaited(_backgroundAddSongsToQueue());
+        _playInsertedNextOnRefill = true;
+        unawaited(_backgroundAddSongsToQueue(forceAppend: true));
       }
 
       _cleanupOldPreloadedSongs();
@@ -3909,15 +3939,29 @@ class MusifyAudioHandler extends BaseAudioHandler {
   @override
   Future<void> skipToPrevious() async {
     _cancelPendingErrorRetry();
+    _playInsertedNextOnRefill = false;
     try {
       if (_currentQueueIndex > 0) {
         await _playFromQueue(_currentQueueIndex - 1);
       } else if (_historyList.isNotEmpty) {
-        final lastSong = cloneMap(_historyList.removeLast());
-        _queueList.insert(0, lastSong);
-        _currentQueueIndex = 0;
-        _updateQueueMediaItems();
-        await _playFromQueue(0);
+        final activeYtid = currentSong?['ytid']?.toString();
+        Map? prevSong;
+        while (_historyList.isNotEmpty) {
+          final candidate = _historyList.removeAt(0);
+          final candidateYtid = candidate['ytid']?.toString();
+          if (candidateYtid != null &&
+              candidateYtid.isNotEmpty &&
+              candidateYtid != activeYtid) {
+            prevSong = candidate;
+            break;
+          }
+        }
+        if (prevSong != null) {
+          _queueList.insert(0, _queueEntryIds.createSong(prevSong));
+          _currentQueueIndex = 0;
+          _updateQueueMediaItems();
+          await _playFromQueue(0);
+        }
       }
 
       _cleanupOldPreloadedSongs();

@@ -130,9 +130,11 @@ class WatchPage extends YoutubePage<WatchPageInitialData> {
   }
 
   ///
-  WatchPage.parse(String raw, this.videoId, this.cookies)
-      : root = parser.parse(raw),
-        super(parser.parse(raw), (root) => WatchPageInitialData(root));
+  WatchPage.parse(String raw, VideoId videoId, Map<String, String> cookies)
+      : this._withDoc(parser.parse(raw), videoId, cookies);
+
+  WatchPage._withDoc(this.root, this.videoId, this.cookies)
+      : super(root, (root) => WatchPageInitialData(root));
 
   ///
   static Future<WatchPage> get(YoutubeHttpClient httpClient, String videoId) {

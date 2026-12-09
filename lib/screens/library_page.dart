@@ -11,7 +11,6 @@ import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/router_service.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/app_utils.dart';
-import 'package:musify/utilities/async_loader.dart';
 import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/utilities/offline_playlist_dialogs.dart';
 import 'package:musify/utilities/playlist_dialogs.dart';
@@ -19,6 +18,7 @@ import 'package:musify/utilities/playlist_utils.dart';
 import 'package:musify/widgets/confirmation_dialog.dart';
 import 'package:musify/widgets/mini_player_bottom_space.dart';
 import 'package:musify/widgets/playlist_bar.dart';
+import 'package:musify/widgets/spinner.dart';
 
 class LibraryPage extends StatefulWidget {
   const LibraryPage({super.key});
@@ -28,26 +28,100 @@ class LibraryPage extends StatefulWidget {
 }
 
 class _LibraryPageState extends State<LibraryPage> {
-  late Future<List<dynamic>> _userPlaylistsFuture;
+  List<dynamic>? _addedPlaylists;
+  bool _isLoadingAddedPlaylists = true;
+  int _addedPlaylistsLoadToken = 0;
 
   @override
   void initState() {
     super.initState();
-    _userPlaylistsFuture = getUserPlaylistsNotInFolders();
-    userPlaylists.addListener(_refreshUserPlaylistsFuture);
-    userPlaylistFolders.addListener(_refreshUserPlaylistsFuture);
-    onlinePlaylists.addListener(_refreshUserPlaylistsFuture);
+    _syncAddedPlaylists(forceFetchMissing: true);
+    userPlaylists.addListener(_onAddedPlaylistsChanged);
+    userPlaylistFolders.addListener(_onAddedPlaylistsChanged);
   }
 
-  void _refreshUserPlaylistsFuture() {
-    _userPlaylistsFuture = getUserPlaylistsNotInFolders();
+  void _onAddedPlaylistsChanged() {
+    _syncAddedPlaylists();
+  }
+
+  List<String> _visibleAddedPlaylistIds() {
+    final playlistsInFolders = <String>{};
+    for (final folder in userPlaylistFolders.value) {
+      final folderPlaylists = folder['playlists'] as List<dynamic>? ?? [];
+      for (final playlist in folderPlaylists) {
+        if (playlist is Map && playlist['source'] == 'user-youtube') {
+          final id = playlist['ytid']?.toString().trim();
+          if (id != null && id.isNotEmpty) playlistsInFolders.add(id);
+        }
+      }
+    }
+    return userPlaylists.value
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty && !playlistsInFolders.contains(id))
+        .toList();
+  }
+
+  void _syncAddedPlaylists({bool forceFetchMissing = false}) {
+    final visibleIds = _visibleAddedPlaylistIds();
+
+    if (_addedPlaylists != null) {
+      final byId = <String, dynamic>{};
+      for (final item in _addedPlaylists!) {
+        if (item is Map && item['ytid'] != null) {
+          byId[item['ytid'].toString().trim()] = item;
+        }
+      }
+
+      final filtered = <dynamic>[];
+      var hasMissingId = false;
+      for (final id in visibleIds) {
+        final existing = byId[id];
+        if (existing != null) {
+          filtered.add(existing);
+        } else {
+          hasMissingId = true;
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          _addedPlaylists = filtered;
+          _isLoadingAddedPlaylists = false;
+        });
+      } else {
+        _addedPlaylists = filtered;
+        _isLoadingAddedPlaylists = false;
+      }
+
+      if (!hasMissingId && !forceFetchMissing) {
+        return;
+      }
+    } else if (visibleIds.isEmpty) {
+      _addedPlaylists = const [];
+      _isLoadingAddedPlaylists = false;
+      return;
+    }
+
+    final token = ++_addedPlaylistsLoadToken;
+    getUserPlaylistsNotInFolders().then((loaded) {
+      if (!mounted || token != _addedPlaylistsLoadToken) return;
+      setState(() {
+        _addedPlaylists = loaded;
+        _isLoadingAddedPlaylists = false;
+      });
+    }).catchError((Object _, StackTrace __) {
+      if (!mounted || token != _addedPlaylistsLoadToken) return;
+      setState(() {
+        _addedPlaylists ??= const [];
+        _isLoadingAddedPlaylists = false;
+      });
+    });
   }
 
   @override
   void dispose() {
-    userPlaylists.removeListener(_refreshUserPlaylistsFuture);
-    userPlaylistFolders.removeListener(_refreshUserPlaylistsFuture);
-    onlinePlaylists.removeListener(_refreshUserPlaylistsFuture);
+    userPlaylists.removeListener(_onAddedPlaylistsChanged);
+    userPlaylistFolders.removeListener(_onAddedPlaylistsChanged);
     super.dispose();
   }
 
@@ -480,23 +554,23 @@ class _LibraryPageState extends State<LibraryPage> {
       );
       slivers.add(
         SliverToBoxAdapter(
-          child: AsyncLoader<List<dynamic>>(
-            future: _userPlaylistsFuture,
-            emptyWidget: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 20),
-              child: Text(
-                context.l10n!.noPlaylistsAdded,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+          child: _isLoadingAddedPlaylists && _addedPlaylists == null
+              ? const Center(child: Spinner())
+              : (_addedPlaylists == null || _addedPlaylists!.isEmpty)
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 20),
+                  child: Text(
+                    context.l10n!.noPlaylistsAdded,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                )
+              : Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                  child: _buildPlaylistListView(context, _addedPlaylists!),
                 ),
-                textAlign: TextAlign.center,
-              ),
-            ),
-            builder: (ctx, playlists) => Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16.0),
-              child: _buildPlaylistListView(ctx, playlists),
-            ),
-          ),
         ),
       );
     }
@@ -537,7 +611,7 @@ class _LibraryPageState extends State<LibraryPage> {
         crossAxisCount: 2,
         crossAxisSpacing: 12,
         mainAxisSpacing: 14,
-        childAspectRatio: 0.80,
+        childAspectRatio: 1.15,
       );
 
   Widget _buildPlaylistCardItem(
@@ -547,7 +621,9 @@ class _LibraryPageState extends State<LibraryPage> {
   }) {
     final isArtist = playlist['source']?.toString() == 'youtube-artist';
     return PlaylistBar(
-      key: listItemKey('library_playlist', index, playlist),
+      key: playlist['source'] == 'user-youtube' && playlist['ytid'] != null
+          ? ValueKey<String>('added_playlist_${playlist['ytid']}')
+          : listItemKey('library_playlist', index, playlist),
       playlist['title'],
       playlistId: playlist['ytid'],
       playlistArtwork: playlist['image'],

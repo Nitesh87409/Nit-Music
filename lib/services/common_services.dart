@@ -476,6 +476,132 @@ Future<List> _getRecommendationsFromRecentlyPlayed() async {
   return ranked;
 }
 
+const List<String> _recommendedFallbackQueries = [
+  'hindi punjabi haryanvi sad slowed reverb hits',
+  'latest bollywood romantic sad hindi songs',
+  'punjabi trending hits songs',
+  'arijit singh atif aslam hindi hits',
+  'hindi lofi slowed reverb songs',
+];
+
+/// Fetches the next deduplicated batch of recommended songs for infinite scroll.
+Future<Map<String, dynamic>> getMoreRecommendedSongs({
+  required Set<String> excludeYtIds,
+  Set<String> usedSeedIds = const {},
+  List<dynamic> currentRecommendations = const [],
+  dynamic searchCursor,
+  int queryIndex = 0,
+  int limit = 15,
+}) async {
+  try {
+    final excluded = <String>{...excludeYtIds};
+    final addedSongs = <Map<String, dynamic>>[];
+    final nextUsedSeeds = <String>{...usedSeedIds};
+    final effectiveExcludeSeeds = <String>{
+      ...usedSeedIds,
+      ..._lastRecommendedSeedIds,
+    };
+
+    final topListened = getTopListenedSongs(limit: 12);
+    final recentMaps = userRecentlyPlayed.value.whereType<Map>().toList();
+    final likedMaps = userLikedSongsList.value.whereType<Map>().toList();
+    final loadedMaps = currentRecommendations.whereType<Map>().toList();
+
+    var seeds = RecommendationEngine.selectSeeds(
+      recentlyPlayed: [...topListened, ...recentMaps, ...loadedMaps],
+      likedSongs: likedMaps,
+      taste: tasteProfileService,
+      count: 3,
+      excludeYtIds: effectiveExcludeSeeds,
+    );
+    if (seeds.isEmpty && loadedMaps.isNotEmpty) {
+      seeds = RecommendationEngine.selectSeeds(
+        recentlyPlayed: loadedMaps,
+        likedSongs: const [],
+        taste: tasteProfileService,
+        count: 3,
+        excludeYtIds: usedSeedIds,
+      );
+    }
+
+    for (final s in seeds) {
+      final id = s['ytid']?.toString().trim() ?? '';
+      if (id.isNotEmpty) nextUsedSeeds.add(id);
+    }
+
+    if (seeds.isNotEmpty) {
+      final radioRanked = await _getRecommendationsFromSeedSongs(
+        seeds,
+        excludeYtIds: excluded,
+        limit: limit,
+      );
+      for (final song in radioRanked) {
+        final id = song['ytid']?.toString().trim() ?? '';
+        if (id.isNotEmpty && excluded.add(id)) {
+          addedSongs.add(song);
+        }
+      }
+    }
+
+    var nextCursor = searchCursor;
+    var nextQueryIndex = queryIndex;
+    final signals = _recommendationSignals();
+    final dynamicQueries = <String>[
+      ...signals.keywords.take(3).map((k) => '$k songs'),
+      ..._recommendedFallbackQueries,
+    ];
+    final maxQueryCycles = dynamicQueries.length;
+
+    if (addedSongs.length < limit &&
+        (nextCursor != null || nextQueryIndex < maxQueryCycles)) {
+      final pageResult = nextCursor != null
+          ? await fetchNextSongsList(nextCursor)
+          : await fetchSongsListWithPagination(dynamicQueries[nextQueryIndex++]);
+
+      nextCursor = pageResult['nextPage'];
+      final rawPageSongs = pageResult['songs'] as List<dynamic>? ?? const [];
+      for (final raw in rawPageSongs) {
+        if (addedSongs.length >= limit) break;
+        if (raw is! Map) continue;
+        final song = Map<String, dynamic>.from(raw);
+        final id = song['ytid']?.toString().trim() ?? '';
+        if (id.isEmpty || excluded.contains(id)) continue;
+        if (!RecommendationEngine.isCleanMusicCandidate(song)) continue;
+        if (!RecommendationEngine.isPreferredPersonalTaste(song)) continue;
+        if (excluded.add(id)) {
+          addedSongs.add(song);
+        }
+      }
+    }
+
+    final hasMore =
+        addedSongs.isNotEmpty ||
+        nextCursor != null ||
+        nextQueryIndex < maxQueryCycles;
+
+    return {
+      'songs': addedSongs,
+      'nextSearchCursor': nextCursor,
+      'nextQueryIndex': nextQueryIndex,
+      'usedSeedIds': nextUsedSeeds,
+      'hasMore': hasMore,
+    };
+  } catch (e, stackTrace) {
+    logger.log(
+      'Error in getMoreRecommendedSongs',
+      error: e,
+      stackTrace: stackTrace,
+    );
+    return {
+      'songs': const <Map<String, dynamic>>[],
+      'nextSearchCursor': searchCursor,
+      'nextQueryIndex': queryIndex,
+      'usedSeedIds': usedSeedIds,
+      'hasMore': false,
+    };
+  }
+}
+
 /// Expands seed songs into related audio tracks and ranks them with diversity.
 Future<List<Map<String, dynamic>>> _getRecommendationsFromSeedSongs(
   List seedSongs, {
@@ -1982,55 +2108,105 @@ Future<List> getPopularAlbumsAndSingles() async {
   }
 }
 
+const List<String> _radioSearchQueries = [
+  'hindi artist radio mix playlist',
+  'punjabi hits radio mix playlist',
+  'arijit singh radio mix playlist',
+  'bollywood sad songs radio playlist',
+  'haryanvi hits radio mix playlist',
+  'hindi lofi slowed reverb mix playlist',
+];
+
 List _popularRadioCache = [];
 DateTime? _popularRadioCacheTime;
+SearchList? _popularRadioSearchCursor;
+int _popularRadioQueryIndex = 1;
 
-Future<List> getPopularRadioStations() async {
+List<Map<String, dynamic>> _extractRadioItemsFromSearchResults(
+  Iterable<dynamic> searchResults,
+  Set<String> seenIds, {
+  int limit = 12,
+}) {
+  final items = <Map<String, dynamic>>[];
+  for (final item in searchResults) {
+    if (item is SearchPlaylist) {
+      final ytid = item.id.toString().trim();
+      if (ytid.isEmpty || seenIds.contains(ytid)) continue;
+      final thumb = item.thumbnails.isNotEmpty
+          ? item.thumbnails.first.url.toString()
+          : '';
+      final cleanTitle = item.title
+          .replaceAll(
+            RegExp(
+              'playlist|full album|songs?|jukebox|audio|official',
+              caseSensitive: false,
+            ),
+            '',
+          )
+          .trim();
+      final radioItem = <String, dynamic>{
+        'ytid': ytid,
+        'title': cleanTitle.isNotEmpty ? cleanTitle : item.title,
+        'rawTitle': item.title,
+        'image': thumb,
+        'subtitle': 'Popular Radio',
+        'isRadio': true,
+      };
+      if (RecommendationEngine.isPreferredPersonalTaste(
+        radioItem,
+        strict: false,
+      )) {
+        seenIds.add(ytid);
+        items.add(radioItem);
+      }
+    }
+    if (items.length >= limit) break;
+  }
+  return items;
+}
+
+Future<List> getPopularRadioStations({bool forceRefresh = false}) async {
   try {
-    if (_popularRadioCache.isNotEmpty &&
+    if (!forceRefresh &&
+        _popularRadioCache.isNotEmpty &&
         _popularRadioCacheTime != null &&
         DateTime.now().difference(_popularRadioCacheTime!).inMinutes < 30) {
       return _popularRadioCache;
     }
 
+    final seenIds = <String>{};
     final radioItems = <Map<String, dynamic>>[];
+    _popularRadioSearchCursor = null;
+    _popularRadioQueryIndex = 1;
 
     try {
-      final searchResults = await ytClient.search.searchContent(
-        'hindi artist radio mix playlist',
-        filter: TypeFilters.playlist,
+      final searchResults = await ytClient.search
+          .searchContent(
+            _radioSearchQueries.first,
+            filter: TypeFilters.playlist,
+          )
+          .timeout(const Duration(seconds: 8));
+      _popularRadioSearchCursor = searchResults;
+      radioItems.addAll(
+        _extractRadioItemsFromSearchResults(searchResults, seenIds, limit: 12),
       );
-
-      for (final item in searchResults) {
-        if (item is SearchPlaylist) {
-          final thumb = item.thumbnails.isNotEmpty
-              ? item.thumbnails.first.url.toString()
-              : '';
-          final cleanTitle = item.title
-              .replaceAll(RegExp('playlist|full album|songs?|jukebox|audio|official', caseSensitive: false), '')
-              .trim();
-          final radioItem = <String, dynamic>{
-            'ytid': item.id.toString(),
-            'title': cleanTitle.isNotEmpty ? cleanTitle : item.title,
-            'rawTitle': item.title,
-            'image': thumb,
-            'subtitle': 'Popular Radio',
-            'isRadio': true,
-          };
-          if (RecommendationEngine.isPreferredPersonalTaste(radioItem, strict: false)) {
-            radioItems.add(radioItem);
-          }
-        }
-        if (radioItems.length >= 12) break;
-      }
     } catch (_) {}
 
     if (radioItems.length < 4) {
       final popularArtists = [
         {'name': 'Arijit Singh', 'sub': 'Arijit Singh, Pritam, Atif Aslam...'},
-        {'name': 'Sidhu Moose Wala', 'sub': 'Sidhu Moose Wala, Karan Aujla, AP Dhillon...'},
-        {'name': 'Diljit Dosanjh', 'sub': 'Diljit Dosanjh, Badshah, Yo Yo Honey Singh...'},
-        {'name': 'Shreya Ghoshal', 'sub': 'Shreya Ghoshal, Sunidhi Chauhan, Neha Kakkar...'},
+        {
+          'name': 'Sidhu Moose Wala',
+          'sub': 'Sidhu Moose Wala, Karan Aujla, AP Dhillon...',
+        },
+        {
+          'name': 'Diljit Dosanjh',
+          'sub': 'Diljit Dosanjh, Badshah, Yo Yo Honey Singh...',
+        },
+        {
+          'name': 'Shreya Ghoshal',
+          'sub': 'Shreya Ghoshal, Sunidhi Chauhan, Neha Kakkar...',
+        },
         {'name': 'Pritam', 'sub': 'Pritam, Sachin-Jigar, Mithoon...'},
         {'name': 'Atif Aslam', 'sub': 'Atif Aslam, Rahat Fateh Ali Khan, KK...'},
       ];
@@ -2038,7 +2214,9 @@ Future<List> getPopularRadioStations() async {
       final results = await Future.wait(
         popularArtists.map((artist) async {
           try {
-            final res = await ytClient.search.search('${artist['name']} mix playlist');
+            final res = await ytClient.search.search(
+              '${artist['name']} mix playlist',
+            );
             if (res.isNotEmpty) {
               final video = res.first;
               return {
@@ -2056,7 +2234,12 @@ Future<List> getPopularRadioStations() async {
       );
 
       for (final r in results) {
-        if (r != null) radioItems.add(r);
+        if (r != null) {
+          final id = r['ytid']?.toString().trim() ?? '';
+          if (id.isEmpty || seenIds.add(id)) {
+            radioItems.add(r);
+          }
+        }
       }
     }
 
@@ -2066,9 +2249,67 @@ Future<List> getPopularRadioStations() async {
     }
     return radioItems;
   } catch (e, stackTrace) {
-    logger.log('Error in getPopularRadioStations', error: e, stackTrace: stackTrace);
+    logger.log(
+      'Error in getPopularRadioStations',
+      error: e,
+      stackTrace: stackTrace,
+    );
     if (_popularRadioCache.isNotEmpty) return _popularRadioCache;
     return [];
+  }
+}
+
+/// Loads the next deduplicated page of popular radio stations for infinite scroll.
+Future<Map<String, dynamic>> getMorePopularRadioStations({
+  required Set<String> excludeYtIds,
+  int limit = 12,
+}) async {
+  try {
+    final seenIds = <String>{...excludeYtIds};
+    final added = <Map<String, dynamic>>[];
+
+    if (_popularRadioSearchCursor != null) {
+      final nextPage = await _popularRadioSearchCursor!
+          .nextPage()
+          .timeout(const Duration(seconds: 8));
+      _popularRadioSearchCursor = nextPage;
+      if (nextPage != null) {
+        added.addAll(
+          _extractRadioItemsFromSearchResults(nextPage, seenIds, limit: limit),
+        );
+      }
+    }
+
+    while (added.length < limit &&
+        _popularRadioQueryIndex < _radioSearchQueries.length) {
+      final query = _radioSearchQueries[_popularRadioQueryIndex++];
+      final searchResults = await ytClient.search
+          .searchContent(query, filter: TypeFilters.playlist)
+          .timeout(const Duration(seconds: 8));
+      _popularRadioSearchCursor = searchResults;
+      final remaining = limit - added.length;
+      added.addAll(
+        _extractRadioItemsFromSearchResults(
+          searchResults,
+          seenIds,
+          limit: remaining,
+        ),
+      );
+      if (added.isNotEmpty) break;
+    }
+
+    final hasMore =
+        _popularRadioSearchCursor != null ||
+        _popularRadioQueryIndex < _radioSearchQueries.length;
+
+    return {'stations': added, 'hasMore': hasMore};
+  } catch (e, stackTrace) {
+    logger.log(
+      'Error in getMorePopularRadioStations',
+      error: e,
+      stackTrace: stackTrace,
+    );
+    return {'stations': const <Map<String, dynamic>>[], 'hasMore': false};
   }
 }
 

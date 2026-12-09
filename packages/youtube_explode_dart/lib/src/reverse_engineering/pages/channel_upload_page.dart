@@ -45,7 +45,9 @@ class ChannelUploadPage extends YoutubePage<_InitialData> {
         'https://www.youtube.com/channel/$channelId/${type.name}?view=0&sort=$sorting&flow=grid';
     return retry(httpClient, () async {
       final raw = await httpClient.getString(url);
-      return ChannelUploadPage.parse(raw, channelId, type);
+      final initialJson = await YoutubePage.extractInitialDataAsync(raw);
+      return ChannelUploadPage.id(
+          channelId, type, _InitialData(initialJson, type));
     });
   }
 

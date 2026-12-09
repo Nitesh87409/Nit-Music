@@ -17,6 +17,7 @@ import 'package:musify/utilities/playlist_utils.dart';
 import 'package:musify/widgets/dialog_item.dart';
 import 'package:musify/widgets/edit_playlist_dialog.dart';
 import 'package:musify/widgets/overflow_menu_button.dart';
+import 'package:musify/widgets/playlist_artwork.dart';
 import 'package:musify/widgets/spinner.dart';
 
 class PlaylistBar extends StatelessWidget {
@@ -395,7 +396,7 @@ class PlaylistBar extends StatelessWidget {
     final artwork = isArtist
         ? normalizeArtistThumbnailUrl(playlistArtwork)
         : playlistArtwork;
-    final fallback = Container(
+    final fallbackIcon = Container(
       width: double.infinity,
       height: double.infinity,
       decoration: BoxDecoration(
@@ -409,6 +410,19 @@ class PlaylistBar extends StatelessWidget {
         color: colorScheme.onSecondaryContainer,
       ),
     );
+    final collageSongs = (!isFolder && !isArtist)
+        ? pickPlaylistCollageSongs(playlistData)
+        : const <Map>[];
+    final fallback = collageSongs.isNotEmpty
+        ? PlaylistCollageArtwork(
+            songs: collageSongs,
+            width: double.infinity,
+            height: double.infinity,
+            borderRadius: 14,
+            fallback: fallbackIcon,
+          )
+        : fallbackIcon;
+
     if (artwork != null && artwork.isNotEmpty) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(14),
@@ -430,6 +444,20 @@ class PlaylistBar extends StatelessWidget {
         : playlistArtwork;
     final thumbWidth = isArtist ? 52.0 : 80.0;
     final thumbHeight = isArtist ? 52.0 : 45.0;
+    final collageSongs = (!isFolder && !isArtist)
+        ? pickPlaylistCollageSongs(playlistData)
+        : const <Map>[];
+    final fallback = collageSongs.isNotEmpty
+        ? PlaylistCollageArtwork(
+            songs: collageSongs,
+            width: thumbWidth,
+            height: thumbHeight,
+            borderRadius: 10,
+            gap: 1,
+            fallback: _buildIconFallback(colorScheme),
+          )
+        : _buildIconFallback(colorScheme);
+
     if (artwork != null && artwork.isNotEmpty) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(isArtist ? 26 : 10),
@@ -438,11 +466,11 @@ class PlaylistBar extends StatelessWidget {
           width: thumbWidth,
           height: thumbHeight,
           fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => _buildIconFallback(colorScheme),
+          errorBuilder: (_, __, ___) => fallback,
         ),
       );
     }
-    return _buildIconFallback(colorScheme);
+    return fallback;
   }
 
   Widget _buildIconFallback(ColorScheme colorScheme) {

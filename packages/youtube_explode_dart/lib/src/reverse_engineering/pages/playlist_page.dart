@@ -44,27 +44,77 @@ class PlaylistPage extends YoutubePage<_InitialData> {
   }
 
   static Future<PlaylistPage> get(YoutubeHttpClient httpClient, String id) {
-    final url = 'https://www.youtube.com/playlist?list=$id&hl=en&persist_hl=1';
+    final normalizedId =
+        id.startsWith('VL') && id.length > 4 ? id.substring(2) : id;
+    final url =
+        'https://www.youtube.com/playlist?list=$normalizedId&hl=en&persist_hl=1';
     return retry(httpClient, () async {
       final raw = await httpClient.getString(url);
-      final page = PlaylistPage.parse(raw, id);
+      final initialJson = await YoutubePage.extractInitialDataAsync(raw);
+      final page = PlaylistPage.id(normalizedId, _InitialData(initialJson));
       if (page.initialData.exists && page.videos.isNotEmpty) return page;
 
-      // Fallback: fetch via the browse API. Needed for Mixes and YT Music playlists
-      // whose initial HTML page doesn't embed the video list.
+      final visitorData = page.initialData.visitorData;
+
+      // Fallback 1: fetch via the browse API with VL-prefixed browseId.
+      // Needed when initial HTML omits the video list or alert handling differs.
       try {
         final data = await httpClient.sendPost('browse', {
-          'browseId': page.initialData.browseId ?? id,
+          'browseId': page.initialData.browseId ?? 'VL$normalizedId',
         }, headers: {
           'x-youtube-client-name': '1',
-          'x-goog-visitor-id': page.initialData.visitorData ?? '',
+          'x-goog-visitor-id': visitorData ?? '',
         });
-        final browsePage = PlaylistPage.id(
-            id, _InitialData(data), page.initialData.visitorData);
+        final browsePage =
+            PlaylistPage.id(normalizedId, _InitialData(data), visitorData);
         if (browsePage.videos.isNotEmpty) return browsePage;
       } catch (_) {
-        // Browse failed — fall through and return what we have.
+        // Browse failed — try Watch/Music `next` endpoint for Mixes & Radios.
       }
+
+      // Fallback 2: YouTube / YT Music Mixes & Radios (RD..., RDAMPL..., RDEM..., RDAO...).
+      try {
+        final nextData = await httpClient.sendPost('next', {
+          'playlistId': normalizedId,
+        }, headers: {
+          'x-youtube-client-name': '1',
+          'x-goog-visitor-id': visitorData ?? '',
+        });
+        final nextPage =
+            PlaylistPage.id(normalizedId, _InitialData(nextData), visitorData);
+        if (nextPage.videos.isNotEmpty) return nextPage;
+      } catch (_) {
+        // Fallback to WEB_REMIX next below.
+      }
+
+      try {
+        final rawYtm = await httpClient.postString(
+          'https://music.youtube.com/youtubei/v1/next?prettyPrint=false',
+          body: {
+            'context': const {
+              'client': {
+                'clientName': 'WEB_REMIX',
+                'clientVersion': '1.20241218.01.00',
+                'gl': 'IN',
+                'hl': 'en',
+              },
+            },
+            'playlistId': normalizedId,
+          },
+          headers: const {
+            'Content-Type': 'application/json',
+            'Origin': 'https://music.youtube.com',
+          },
+          validate: false,
+        );
+        final ytmData = await decodeJsonMapAsync(rawYtm);
+        final ytmPage =
+            PlaylistPage.id(normalizedId, _InitialData(ytmData), visitorData);
+        if (ytmPage.videos.isNotEmpty) return ytmPage;
+      } catch (_) {
+        // Fall through and return original page.
+      }
+
       return page;
     });
   }
@@ -90,8 +140,41 @@ class _InitialData extends InitialData {
   bool get exists =>
       root.getJson<String>('alerts/0/alertRenderer/type') != 'ERROR';
 
+  JsonMap? get _watchPlaylistPanel =>
+      root.getJson<JsonMap>('contents/twoColumnWatchNextResults/playlist/playlist');
+
+  JsonMap? get _musicQueueRenderer {
+    final tabs = root.getJson<List<dynamic>>(
+        'contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs');
+    final firstTab = tabs?.firstOrNull;
+    if (firstTab is! JsonMap) return null;
+    return firstTab.getJson<JsonMap>('tabRenderer/content/musicQueueRenderer');
+  }
+
+  JsonMap? get _musicPlaylistPanel =>
+      _musicQueueRenderer?.getJson<JsonMap>('content/playlistPanelRenderer');
+
   late final String? title =
-      root.getJson<String>('metadata/playlistMetadataRenderer/title');
+      root.getJson<String>('metadata/playlistMetadataRenderer/title') ??
+          root.getJson<String>('header/pageHeaderRenderer/pageTitle') ??
+          root.getJson<String>(
+              'header/playlistHeaderRenderer/title/simpleText') ??
+          root
+              .getJson<List<dynamic>>('header/playlistHeaderRenderer/title/runs')
+              ?.cast<Map<dynamic, dynamic>>()
+              .parseRuns() ??
+          _musicQueueRenderer
+              ?.getJson<List<dynamic>>(
+                  'header/musicQueueHeaderRenderer/subtitle/runs')
+              ?.cast<Map<dynamic, dynamic>>()
+              .parseRuns() ??
+          _watchPlaylistPanel?.getT<String>('title') ??
+          _watchPlaylistPanel?.getJson<String>('titleText/simpleText') ??
+          _watchPlaylistPanel
+              ?.getJson<List<dynamic>>('titleText/runs')
+              ?.cast<Map<dynamic, dynamic>>()
+              .parseRuns() ??
+          root.getJson<String>('microformat/microformatDataRenderer/title');
 
   late final String? description =
       root.getJson<String>('metadata/playlistMetadataRenderer/description');
@@ -103,7 +186,8 @@ class _InitialData extends InitialData {
         'playlistSidebarSecondaryInfoRenderer/videoOwner/videoOwnerRenderer/title/runs',
       )
       ?.cast<Map<dynamic, dynamic>>()
-      .parseRuns();
+      .parseRuns() ??
+      _watchPlaylistPanel?.getJson<String>('ownerName/simpleText');
 
   late final int? viewCount = ((root
               .getJson<List<dynamic>>('sidebar/playlistSidebarRenderer/items')
@@ -189,28 +273,37 @@ class _InitialData extends InitialData {
     // older pages nest them under playlistVideoListRenderer.
     final tabs = root
         .getJson<List<dynamic>>('contents/twoColumnBrowseResultsRenderer/tabs');
-    if (tabs == null) return null;
+    if (tabs != null) {
+      for (final tab in tabs.cast<JsonMap>()) {
+        final sections = tab.getJson<List<dynamic>>(
+            'tabRenderer/content/sectionListRenderer/contents');
+        if (sections == null) continue;
 
-    for (final tab in tabs.cast<JsonMap>()) {
-      final sections = tab.getJson<List<dynamic>>(
-          'tabRenderer/content/sectionListRenderer/contents');
-      if (sections == null) continue;
+        for (final section in sections.cast<JsonMap>()) {
+          final itemContents =
+              section.getJson<List<dynamic>>('itemSectionRenderer/contents');
+          if (itemContents == null) continue;
 
-      for (final section in sections.cast<JsonMap>()) {
-        final itemContents =
-            section.getJson<List<dynamic>>('itemSectionRenderer/contents');
-        if (itemContents == null) continue;
+          final items = itemContents.cast<JsonMap>();
+          if (items.any(_isVideoListItem)) return items;
 
-        final items = itemContents.cast<JsonMap>();
-        if (items.any(_isVideoListItem)) return items;
-
-        for (final item in items) {
-          final contents =
-              item.getJson<List<dynamic>>('playlistVideoListRenderer/contents');
-          if (contents != null) return contents.cast<JsonMap>();
+          for (final item in items) {
+            final contents =
+                item.getJson<List<dynamic>>('playlistVideoListRenderer/contents');
+            if (contents != null) return contents.cast<JsonMap>();
+          }
         }
       }
     }
+
+    final watchPanelContents =
+        _watchPlaylistPanel?.getJson<List<dynamic>>('contents');
+    if (watchPanelContents != null) return watchPanelContents.cast<JsonMap>();
+
+    final musicPanelContents =
+        _musicPlaylistPanel?.getJson<List<dynamic>>('contents');
+    if (musicPanelContents != null) return musicPanelContents.cast<JsonMap>();
+
     return null;
   }
 
@@ -223,6 +316,7 @@ class _InitialData extends InitialData {
 
   static bool _isVideoListItem(JsonMap item) =>
       item['playlistVideoRenderer'] != null ||
+      item['playlistPanelVideoRenderer'] != null ||
       item.getJson<JsonMap>('richItemRenderer/content/playlistVideoRenderer') !=
           null ||
       item['lockupViewModel'] != null ||
@@ -236,6 +330,7 @@ class _Video {
 
   static _Video? fromItem(JsonMap item) {
     final renderer = item['playlistVideoRenderer'] as JsonMap? ??
+        item['playlistPanelVideoRenderer'] as JsonMap? ??
         item.getJson<JsonMap>('richItemRenderer/content/playlistVideoRenderer');
     if (renderer != null) return _Video(renderer);
 
@@ -267,6 +362,7 @@ class _Video {
           .getJson<List<dynamic>>('shortBylineText/runs')
           ?.cast<Map<dynamic, dynamic>>()
           .parseRuns() ??
+      root.getJson<String>('longBylineText/runs/0/text') ??
       '';
 
   String get channelId =>
@@ -282,11 +378,14 @@ class _Video {
       root.getJson<String>(
           'shortBylineText/runs/0/navigationEndpoint/browseEndpoint/browseId') ??
       root.getJson<String>(
+          'longBylineText/runs/0/navigationEndpoint/browseEndpoint/browseId') ??
+      root.getJson<String>(
           'shortBylineText/runs/0/navigationEndpoint/showDialogCommand/panelLoadingStrategy/inlineContent/dialogViewModel/customContent/listViewModel/listItems/0/listItemViewModel/rendererContext/commandContext/onTap/innertubeCommand/browseEndpoint/browseId') ??
       '';
 
   String get title =>
       root.getJson<String>('metadata/lockupMetadataViewModel/title/content') ??
+      root.getJson<String>('title/simpleText') ??
       root
           .getJson<List<dynamic>>('title/runs')
           ?.cast<Map<dynamic, dynamic>>()
@@ -305,7 +404,12 @@ class _Video {
           .getJson<String>(
               'contentImage/thumbnailViewModel/overlays/0/thumbnailBottomOverlayViewModel/badges/0/thumbnailBadgeViewModel/text')
           ?.toDuration() ??
-      root.getJson<String>('lengthText/simpleText')?.toDuration();
+      root.getJson<String>('lengthText/simpleText')?.toDuration() ??
+      root
+          .getJson<List<dynamic>>('lengthText/runs')
+          ?.cast<Map<dynamic, dynamic>>()
+          .parseRuns()
+          .toDuration();
 
   int get viewCount =>
       _metadataPartText(1, 0).parseIntWithUnits() ??

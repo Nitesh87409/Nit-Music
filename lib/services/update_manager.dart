@@ -507,53 +507,35 @@ Future<void> fetchAnnouncementOnly() async {
   }
 }
 
-const String whatsNewVersion = '10.1.89';
+const String whatsNewVersion = '10.1.90';
 const String whatsNewSeenKey = 'lastSeenWhatsNewVersion';
 
 typedef WhatsNewItem = ({IconData icon, String title, String description});
 
 const List<WhatsNewItem> whatsNewHighlights = [
   (
-    icon: FluentIcons.arrow_repeat_1_24_filled,
-    title: 'A–B Loop (Repeat Part)',
+    icon: FluentIcons.grid_24_filled,
+    title: '16:9 Playlist Collages',
     description:
-        'Mark A and B points on the seekbar to loop your favorite section of any song.',
+        'Custom and Added Playlists now show crisp 16:9 multi-song thumbnail collages without cropped edges.',
   ),
   (
-    icon: FluentIcons.top_speed_24_filled,
-    title: 'Speed & Pitch Controls',
+    icon: FluentIcons.sparkle_24_filled,
+    title: 'Personalized Feed & Infinite Scroll',
     description:
-        'Adjust playback speed and pitch live or pick presets like Slowed, Chill, Speed Up, and Nightcore.',
-  ),
-  (
-    icon: FluentIcons.vehicle_car_24_filled,
-    title: 'Car Mode',
-    description:
-        'Distraction-free driving screen with oversized, easy-to-tap playback controls.',
+        'Tailored Hindi, Punjabi, Haryanvi & Lo-fi recommendations with smooth pagination across Home, Search, and Radio.',
   ),
   (
     icon: FluentIcons.music_note_2_play_20_filled,
-    title: 'Smooth Player & Artwork Gestures',
+    title: 'Synced Lyrics Flip & Faster Play',
     description:
-        'Fluid drag-to-expand/collapse full player transitions and swipe artwork switching.',
+        'Flip artwork to view synced lyrics when available, plus faster playback start and instant Library updates.',
   ),
   (
-    icon: FluentIcons.share_24_regular,
-    title: 'YouTube & YT Music Share',
+    icon: FluentIcons.link_24_filled,
+    title: 'Playlist Import & Resume Fixes',
     description:
-        'Share songs from YouTube to play instantly, or share playlist links to save them to your library.',
-  ),
-  (
-    icon: FluentIcons.arrow_download_24_filled,
-    title: 'Queue & Download Controls',
-    description:
-        'Save your active queue as a playlist, auto-refill upcoming tracks, choose Wi-Fi/Mobile Data downloads, and auto-download liked songs.',
-  ),
-  (
-    icon: FluentIcons.search_24_filled,
-    title: 'Search, History & Stability',
-    description:
-        'Playlists shown inline in Search, date-grouped History, faster prebuffering, smooth low-volume ramp, and background-resume fixes.',
+        'Fixed YouTube & YT Music playlist link imports, queue artwork fallbacks, recommended previous track, and call-resume recovery.',
   ),
 ];
 

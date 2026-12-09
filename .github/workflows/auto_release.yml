@@ -53,13 +53,13 @@ jobs:
           tag_name: ${{ env.VERSION }}
           name: Release ${{ env.VERSION }}
           body: |
-            **Nit Music v10.1.89 Update! 🚀**
+            **Nit Music v10.1.90 Update! 🚀**
 
-            - 🎵 **Reliable Song Tap & Fast-Tap Playback:** Fixed song taps from Search and lists skipping to the next track or failing during rapid switches.
-            - 🔁 **A–B Loop (Favourite Part Repeat):** Set custom A/B markers on the seekbar to repeat any part of a song.
-            - 💫 **Smooth Player Gestures:** Fluid drag-to-expand/collapse transitions and fixed mini-player swipe/jump glitches.
-            - 🚗 **Car Mode & Playback Controls:** Added Car Mode UI, speed/pitch controls, download network settings, and swipe artwork animations.
-            - 🛠️ **Queue & Stability Fixes:** Queue autofill (minimum 25 tracks), background-resume hang fix, and YouTube sharing queue fixes.
+            - 🎨 **16:9 Playlist Song Collages:** Custom Playlists and Added Playlists now display crisp 16:9 multi-song thumbnail collages without edge cropping or black bars.
+            - ⚡ **Smooth Infinite Scrolling & Recommendations:** Added smooth pagination across Search recommendations, Radio, and Home feeds plus personalized regional music picks.
+            - 🔗 **YouTube & YT Music Playlist Import Fix:** Fixed invalid playlist errors when adding YouTube or YT Music playlists and Mixes.
+            - 📜 **Lyrics Flip & Queue Fixes:** Added artwork flip lyrics indicator when synced lyrics are available, queue thumbnail fallbacks, and fixed previous-track navigation from recommended songs.
+            - 🛠️ **Stability & Library Fixes:** Fixed background/call resume stuck-loading overlay, eliminated repeated Added Playlists refreshes/spinner reloads on delete, and sped up song playback start.
           files: build/app/outputs/flutter-apk/app-github-release.apk
           prerelease: false
           make_latest: true

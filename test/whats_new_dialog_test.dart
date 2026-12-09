@@ -30,19 +30,19 @@ void main() {
       );
 
       expect(
-        shouldShowWhatsNew(lastSeenVersion: '10.1.88'),
+        shouldShowWhatsNew(lastSeenVersion: '10.1.89'),
         isTrue,
       );
 
       expect(
-        shouldShowWhatsNew(lastSeenVersion: '10.1.89'),
+        shouldShowWhatsNew(lastSeenVersion: '10.1.90'),
         isFalse,
       );
 
       expect(
         shouldShowWhatsNew(
           lastSeenVersion: null,
-          currentVersion: '10.1.90',
+          currentVersion: '10.1.91',
         ),
         isFalse,
       );
@@ -75,8 +75,8 @@ void main() {
 
         expect(find.text("What's New"), findsOneWidget);
         expect(find.text('v$whatsNewVersion'), findsOneWidget);
-        expect(find.text('A–B Loop (Repeat Part)'), findsOneWidget);
-        expect(find.text('YouTube & YT Music Share'), findsOneWidget);
+        expect(find.text('16:9 Playlist Collages'), findsOneWidget);
+        expect(find.text('Playlist Import & Resume Fixes'), findsOneWidget);
         expect(Hive.box('settings').get(whatsNewSeenKey), appVersion);
 
         await tester.tap(find.text('Got it'));
