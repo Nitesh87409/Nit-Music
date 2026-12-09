@@ -56,7 +56,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
   // Dynamic colors extracted from artwork
   Color? _dominantColor;
   Color? _vibrantColor;
-  bool _isLoadingMoreArtistSongs = false;
+  final ValueNotifier<bool> _loadingMoreArtistNotifier = ValueNotifier(false);
 
   String? get _resolvedPlaylistId =>
       _playlist?['ytid']?.toString() ??
@@ -99,7 +99,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
   void _onScroll() {
     if (_scrollController.hasClients &&
         _scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 250) {
-      if (widget.isArtist && !_isLoadingMoreArtistSongs) {
+      if (widget.isArtist && !_loadingMoreArtistNotifier.value) {
         _loadMoreArtistSongs();
       }
     }
@@ -111,6 +111,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
     _scrollController.dispose();
     userLikedPlaylists.removeListener(_syncPlaylistLikeStatus);
     playlistLikeStatus.dispose();
+    _loadingMoreArtistNotifier.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
     _searchQueryNotifier.dispose();
@@ -212,7 +213,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
   }
 
   Future<void> _loadMoreArtistSongs() async {
-    if (_isLoadingMoreArtistSongs || !widget.isArtist) return;
+    if (_loadingMoreArtistNotifier.value || !widget.isArtist) return;
 
     final unfetchedReleases = _playlist['unfetchedReleases'] as List<dynamic>?;
     if (unfetchedReleases == null || unfetchedReleases.isEmpty) {
@@ -222,9 +223,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
       return;
     }
 
-    setState(() {
-      _isLoadingMoreArtistSongs = true;
-    });
+    _loadingMoreArtistNotifier.value = true;
 
     try {
       final result = await fetchMoreArtistSongs(
@@ -244,9 +243,9 @@ class _PlaylistPageState extends State<PlaylistPage> {
           _originalPlaylistList = List<dynamic>.from(_playlist['list']);
         });
 
-        // Update cache so subsequent opens have this data
+        // Persist updated cache without blocking frame completion.
         final cacheKey = 'artist_$_resolvedPlaylistId';
-        await addOrUpdateData<Map>('cache', cacheKey, _playlist);
+        unawaited(addOrUpdateData<Map>('cache', cacheKey, _playlist));
       }
     } catch (e, stack) {
       logger.log('Error loading more artist songs', error: e, stackTrace: stack);
@@ -255,9 +254,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
       }
     } finally {
       if (mounted) {
-        setState(() {
-          _isLoadingMoreArtistSongs = false;
-        });
+        _loadingMoreArtistNotifier.value = false;
       }
     }
   }
@@ -266,12 +263,17 @@ class _PlaylistPageState extends State<PlaylistPage> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 24),
       child: Center(
-        child: _isLoadingMoreArtistSongs
-            ? const Spinner()
-            : FilledButton.tonal(
-                onPressed: _loadMoreArtistSongs,
-                child: const Text('Load More'),
-              ),
+        child: ValueListenableBuilder<bool>(
+          valueListenable: _loadingMoreArtistNotifier,
+          builder: (_, isLoadingMore, __) {
+            return isLoadingMore
+                ? const Spinner()
+                : FilledButton.tonal(
+                    onPressed: _loadMoreArtistSongs,
+                    child: const Text('Load More'),
+                  );
+          },
+        ),
       ),
     );
   }
@@ -382,6 +384,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
                                   sourceList[index],
                                   index,
                                   isRemovable,
+                                  totalItems: sourceList.length,
                                 );
                               },
                             ),
@@ -857,10 +860,14 @@ class _PlaylistPageState extends State<PlaylistPage> {
     }
   }
 
-  Widget _buildSongListItem(dynamic song, int index, bool isRemovable) {
-    final sourceList = _getSourceList(_searchQueryNotifier.value);
-    final totalItems = sourceList.length;
-    final borderRadius = getItemBorderRadius(index, totalItems);
+  Widget _buildSongListItem(
+    dynamic song,
+    int index,
+    bool isRemovable, {
+    int? totalItems,
+  }) {
+    final count = totalItems ?? _getSourceList(_searchQueryNotifier.value).length;
+    final borderRadius = getItemBorderRadius(index, count);
     final isUserCreatedPlaylist = _playlist?['source'] == 'user-created';
     final playlistId = isUserCreatedPlaylist ? _playlist!['ytid'] : null;
     final isSearching = _searchQueryNotifier.value.isNotEmpty;

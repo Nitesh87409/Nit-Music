@@ -28,6 +28,7 @@ class SyncService {
     'playlistFolders',
     'pinnedPlaylistIds',
     'likedRadioStations',
+    'tasteProfile',
   ];
 
   // ───────────────── Upload (Local → Cloud) ─────────────────

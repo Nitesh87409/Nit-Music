@@ -25,9 +25,11 @@ class ArtistBar extends StatelessWidget {
     final image = normalizeArtistThumbnailUrl(artist['image']?.toString());
 
     return Material(
-      color: Colors.transparent,
+      type: MaterialType.transparency,
       borderRadius: borderRadius,
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: borderRadius == BorderRadius.zero
+          ? Clip.none
+          : Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
@@ -87,7 +89,7 @@ class _ArtistArtwork extends StatelessWidget {
     if (image != null && image!.isNotEmpty) {
       return ClipOval(
         child: Image(
-          image: ArtworkProvider.get(image!),
+          image: ArtworkProvider.get(image!, maxWidth: 180, maxHeight: 180),
           width: 52,
           height: 52,
           fit: BoxFit.cover,

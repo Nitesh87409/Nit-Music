@@ -438,10 +438,16 @@ class _SongBarState extends State<SongBar> {
         ? _listeningCountLabel()
         : widget.playCount;
 
+    final hasBg =
+        widget.backgroundColor != null &&
+        widget.backgroundColor != Colors.transparent;
     return Material(
-      color: widget.backgroundColor ?? Colors.transparent,
+      type: hasBg ? MaterialType.canvas : MaterialType.transparency,
+      color: hasBg ? widget.backgroundColor : null,
       borderRadius: widget.borderRadius,
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: widget.borderRadius == BorderRadius.zero
+          ? Clip.none
+          : Clip.antiAlias,
       child: InkWell(
         onTap: _handleSongTap,
         child: Padding(
@@ -848,54 +854,61 @@ class _OnlineArtwork extends StatelessWidget {
             height: height,
             fit: BoxFit.cover,
             memCacheWidth: 256,
-            imageBuilder: (context, imageProvider) => ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Stack(
-                children: [
-                  Image(
-                    image: imageProvider,
-                    fit: BoxFit.cover,
-                    width: width,
-                    height: height,
-                  ),
-                  if (isOffline)
-                    Positioned(
-                      top: 3,
-                      right: 3,
-                      child: Container(
-                        width: 20,
-                        height: 20,
-                        decoration: BoxDecoration(
-                          color: colorScheme.tertiaryContainer,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          FluentIcons.cloud_off_24_filled,
-                          size: 11,
-                          color: colorScheme.onTertiaryContainer,
-                        ),
-                      ),
-                    )
-                  else if (isLiked)
-                    Positioned(
-                      top: 3,
-                      right: 3,
-                      child: Container(
-                        width: 20,
-                        height: 20,
-                        decoration: BoxDecoration(
-                          color: colorScheme.primaryContainer,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          FluentIcons.heart_24_filled,
-                          size: 11,
-                          color: colorScheme.onPrimaryContainer,
-                        ),
-                      ),
-                    ),
-                ],
+            memCacheHeight: 144,
+            fadeInDuration: Duration.zero,
+            placeholderFadeInDuration: Duration.zero,
+            imageBuilder: (context, imageProvider) => Container(
+              width: width,
+              height: height,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                image: DecorationImage(
+                  image: imageProvider,
+                  fit: BoxFit.cover,
+                ),
               ),
+              child: (isOffline || isLiked)
+                  ? Stack(
+                      children: [
+                        if (isOffline)
+                          Positioned(
+                            top: 3,
+                            right: 3,
+                            child: Container(
+                              width: 20,
+                              height: 20,
+                              decoration: BoxDecoration(
+                                color: colorScheme.tertiaryContainer,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                FluentIcons.cloud_off_24_filled,
+                                size: 11,
+                                color: colorScheme.onTertiaryContainer,
+                              ),
+                            ),
+                          )
+                        else if (isLiked)
+                          Positioned(
+                            top: 3,
+                            right: 3,
+                            child: Container(
+                              width: 20,
+                              height: 20,
+                              decoration: BoxDecoration(
+                                color: colorScheme.primaryContainer,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                FluentIcons.heart_24_filled,
+                                size: 11,
+                                color: colorScheme.onPrimaryContainer,
+                              ),
+                            ),
+                          ),
+                      ],
+                    )
+                  : null,
             ),
             errorWidget: (context, url, error) => SizedBox(
               width: width,
@@ -914,8 +927,7 @@ class _OnlineArtwork extends StatelessWidget {
                   fontWeight: FontWeight.w700,
                   fontSize: 10.5,
                   shadows: [
-                    Shadow(color: Colors.black, blurRadius: 4),
-                    Shadow(color: Colors.black87, blurRadius: 8),
+                    Shadow(color: Colors.black, blurRadius: 2),
                   ],
                 ),
               ),

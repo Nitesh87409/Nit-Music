@@ -28,6 +28,29 @@ class LibraryPage extends StatefulWidget {
 }
 
 class _LibraryPageState extends State<LibraryPage> {
+  late Future<List<dynamic>> _userPlaylistsFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _userPlaylistsFuture = getUserPlaylistsNotInFolders();
+    userPlaylists.addListener(_refreshUserPlaylistsFuture);
+    userPlaylistFolders.addListener(_refreshUserPlaylistsFuture);
+    onlinePlaylists.addListener(_refreshUserPlaylistsFuture);
+  }
+
+  void _refreshUserPlaylistsFuture() {
+    _userPlaylistsFuture = getUserPlaylistsNotInFolders();
+  }
+
+  @override
+  void dispose() {
+    userPlaylists.removeListener(_refreshUserPlaylistsFuture);
+    userPlaylistFolders.removeListener(_refreshUserPlaylistsFuture);
+    onlinePlaylists.removeListener(_refreshUserPlaylistsFuture);
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     // Show offline mode message if there is no content
@@ -458,7 +481,7 @@ class _LibraryPageState extends State<LibraryPage> {
       slivers.add(
         SliverToBoxAdapter(
           child: AsyncLoader<List<dynamic>>(
-            future: getUserPlaylistsNotInFolders(),
+            future: _userPlaylistsFuture,
             emptyWidget: Padding(
               padding: const EdgeInsets.symmetric(vertical: 20),
               child: Text(

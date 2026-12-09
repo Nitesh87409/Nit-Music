@@ -116,9 +116,11 @@ class PlaylistBar extends StatelessWidget {
       );
     }
     return Material(
-      color: Colors.transparent,
+      type: MaterialType.transparency,
       borderRadius: borderRadius,
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: borderRadius == BorderRadius.zero
+          ? Clip.none
+          : Clip.antiAlias,
       child: InkWell(
         onTap: onPressed ?? _getDefaultOnPressed(context, updatedPlaylist),
         child: Padding(
@@ -411,7 +413,7 @@ class PlaylistBar extends StatelessWidget {
       return ClipRRect(
         borderRadius: BorderRadius.circular(14),
         child: Image(
-          image: ArtworkProvider.get(artwork),
+          image: ArtworkProvider.get(artwork, maxWidth: 480, maxHeight: 480),
           width: double.infinity,
           height: double.infinity,
           fit: BoxFit.cover,
@@ -432,7 +434,7 @@ class PlaylistBar extends StatelessWidget {
       return ClipRRect(
         borderRadius: BorderRadius.circular(isArtist ? 26 : 10),
         child: Image(
-          image: ArtworkProvider.get(artwork),
+          image: ArtworkProvider.get(artwork, maxWidth: 240, maxHeight: 240),
           width: thumbWidth,
           height: thumbHeight,
           fit: BoxFit.cover,

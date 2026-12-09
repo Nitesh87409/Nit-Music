@@ -8,18 +8,28 @@ import 'package:flutter/widgets.dart';
 class ArtworkProvider {
   ArtworkProvider._();
 
+  static const int _maxCacheEntries = 250;
   static final Map<String, ImageProvider> _cache = {};
 
-  static ImageProvider get(String artwork) {
+  static ImageProvider get(
+    String artwork, {
+    int? maxWidth,
+    int? maxHeight,
+  }) {
     if (artwork.isEmpty) throw ArgumentError('artwork must not be empty');
 
-    final cached = _cache[artwork];
+    final cacheKey = '$artwork|${maxWidth ?? ''}|${maxHeight ?? ''}';
+    final cached = _cache[cacheKey];
     if (cached != null) return cached;
 
     late ImageProvider provider;
     try {
       if (artwork.startsWith('http')) {
-        provider = CachedNetworkImageProvider(artwork);
+        provider = CachedNetworkImageProvider(
+          artwork,
+          maxWidth: maxWidth,
+          maxHeight: maxHeight,
+        );
       } else if (artwork.startsWith('data:image')) {
         final commaIdx = artwork.indexOf(',');
         if (commaIdx == -1) throw Exception('invalid base64 image');
@@ -36,7 +46,10 @@ class ArtworkProvider {
       provider = const AssetImage('assets/placeholder.png');
     }
 
-    _cache[artwork] = provider;
+    if (_cache.length >= _maxCacheEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+    _cache[cacheKey] = provider;
     return provider;
   }
 

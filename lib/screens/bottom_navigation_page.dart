@@ -93,22 +93,24 @@ class _BottomNavigationPageState extends State<BottomNavigationPage>
   @override
   void didUpdateWidget(BottomNavigationPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.navigationShell.currentIndex !=
-        oldWidget.navigationShell.currentIndex) {
+    final currentShellIndex = widget.navigationShell.currentIndex;
+    if (currentShellIndex != oldWidget.navigationShell.currentIndex) {
       final isOffline = offlineMode.value;
       final items = _getNavigationItems(isOffline);
       final newIndex = _getCurrentIndex(items, isOffline);
-      _animationController.animateTo(
-        newIndex.toDouble(),
-        duration: const Duration(milliseconds: 260),
-        curve: Curves.easeOutCubic,
-      );
-      if (newIndex != _targetIndex) {
+      if ((_animationController.value - newIndex.toDouble()).abs() > 0.001) {
+        _animationController.animateTo(
+          newIndex.toDouble(),
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+        );
+      }
+      if (currentShellIndex != _targetIndex) {
         _sourceIndex = _targetIndex;
-        _targetIndex = newIndex;
+        _targetIndex = currentShellIndex;
         _pageSlideController.forward(from: 0.0);
       }
-      _previousTabIndex = widget.navigationShell.currentIndex;
+      _previousTabIndex = newIndex;
     }
   }
 
@@ -179,92 +181,106 @@ class _BottomNavigationPageState extends State<BottomNavigationPage>
                                   _onTabTapped(index, items),
                             ),
                           Expanded(
-                            child: StreamBuilder<bool>(
-                              initialData: audioHandler.mediaItem.value != null,
-                              stream: _miniPlayerVisibilityStream,
-                              builder: (context, snapshot) {
-                                final mediaQuery = MediaQuery.of(context);
-
+                            child: LayoutBuilder(
+                              builder: (context, pageConstraints) {
+                                final width = pageConstraints.maxWidth;
                                 return Stack(
-                                  alignment: Alignment.bottomCenter,
-                                  children: [
-                                    MediaQuery(
-                                      data: mediaQuery.copyWith(
-                                        padding: mediaQuery.padding.copyWith(
-                                          bottom: mediaQuery.padding.bottom,
-                                        ),
-                                      ),
-                                      child: LayoutBuilder(
-                                        builder: (context, pageConstraints) {
-                                          final width = pageConstraints.maxWidth;
-                                          return AnimatedBuilder(
-                                            animation: _pageSlideAnimation,
-                                            builder: (context, _) {
-                                              final progress = _pageSlideAnimation.value;
-                                              final isAnimating = _pageSlideController.isAnimating;
-                                              final direction = (_targetIndex >= _sourceIndex) ? 1.0 : -1.0;
-
-                                              return Stack(
-                                                fit: StackFit.expand,
-                                                children: List.generate(widget.children.length, (i) {
-                                                  if (!isAnimating) {
-                                                    final isCurrent = i == _targetIndex;
-                                                    return Offstage(
-                                                      offstage: !isCurrent,
-                                                      child: TickerMode(
-                                                        enabled: isCurrent,
-                                                        child: widget.children[i],
-                                                      ),
-                                                    );
-                                                  }
-
-                                                  if (i == _targetIndex) {
-                                                    final offset = Offset(direction * width * 0.25 * (1.0 - progress), 0);
-                                                    return Offstage(
-                                                      offstage: false,
-                                                      child: TickerMode(
-                                                        enabled: true,
-                                                        child: Transform.translate(
-                                                          offset: offset,
-                                                          child: Opacity(
-                                                            opacity: progress.clamp(0.0, 1.0),
-                                                            child: widget.children[i],
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    );
-                                                  } else if (i == _sourceIndex) {
-                                                    final offset = Offset(-direction * width * 0.25 * progress, 0);
-                                                    return Offstage(
-                                                      offstage: false,
-                                                      child: TickerMode(
-                                                        enabled: true,
-                                                        child: Transform.translate(
-                                                          offset: offset,
-                                                          child: Opacity(
-                                                            opacity: (1.0 - progress).clamp(0.0, 1.0),
-                                                            child: widget.children[i],
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    );
-                                                  }
-
-                                                  return Offstage(
-                                                    offstage: true,
-                                                    child: TickerMode(
-                                                      enabled: false,
-                                                      child: widget.children[i],
-                                                    ),
-                                                  );
-                                                }),
-                                              );
-                                            },
+                                  fit: StackFit.expand,
+                                  children: List.generate(widget.children.length, (i) {
+                                    final branchChild = RepaintBoundary(
+                                      child: widget.children[i],
+                                    );
+                                    return AnimatedBuilder(
+                                      animation: _pageSlideAnimation,
+                                      child: branchChild,
+                                      builder: (context, cachedChild) {
+                                        final isAnimating =
+                                            _pageSlideController.isAnimating;
+                                        if (!isAnimating) {
+                                          final isCurrent = i == _targetIndex;
+                                          return Offstage(
+                                            offstage: !isCurrent,
+                                            child: TickerMode(
+                                              enabled: isCurrent,
+                                              child: Transform.translate(
+                                                offset: Offset.zero,
+                                                child: Opacity(
+                                                  opacity: 1.0,
+                                                  child: cachedChild,
+                                                ),
+                                              ),
+                                            ),
                                           );
-                                        },
-                                      ),
-                                    ),
-                                  ],
+                                        }
+
+                                        final progress =
+                                            _pageSlideAnimation.value;
+                                        final direction =
+                                            (_targetIndex >= _sourceIndex)
+                                                ? 1.0
+                                                : -1.0;
+
+                                        if (i == _targetIndex) {
+                                          final offset = Offset(
+                                            direction *
+                                                width *
+                                                0.25 *
+                                                (1.0 - progress),
+                                            0,
+                                          );
+                                          return Offstage(
+                                            offstage: false,
+                                            child: TickerMode(
+                                              enabled: true,
+                                              child: Transform.translate(
+                                                offset: offset,
+                                                child: Opacity(
+                                                  opacity: progress.clamp(
+                                                    0.0,
+                                                    1.0,
+                                                  ),
+                                                  child: cachedChild,
+                                                ),
+                                              ),
+                                            ),
+                                          );
+                                        } else if (i == _sourceIndex) {
+                                          final offset = Offset(
+                                            -direction * width * 0.25 * progress,
+                                            0,
+                                          );
+                                          return Offstage(
+                                            offstage: false,
+                                            child: TickerMode(
+                                              enabled: true,
+                                              child: Transform.translate(
+                                                offset: offset,
+                                                child: Opacity(
+                                                  opacity: (1.0 - progress)
+                                                      .clamp(0.0, 1.0),
+                                                  child: cachedChild,
+                                                ),
+                                              ),
+                                            ),
+                                          );
+                                        }
+
+                                        return Offstage(
+                                          offstage: true,
+                                          child: TickerMode(
+                                            enabled: false,
+                                            child: Transform.translate(
+                                              offset: Offset.zero,
+                                              child: Opacity(
+                                                opacity: 1.0,
+                                                child: cachedChild,
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    );
+                                  }),
                                 );
                               },
                             ),
@@ -289,16 +305,24 @@ class _BottomNavigationPageState extends State<BottomNavigationPage>
                     initialData: audioHandler.mediaItem.value != null,
                     stream: _miniPlayerVisibilityStream,
                     builder: (context, snapshot) {
-                      if (widget.navigationShell.currentIndex == 4) {
-                        return const SizedBox.shrink();
-                      }
+                      final isSettingsTab =
+                          widget.navigationShell.currentIndex == 4;
                       final isVisible = snapshot.data == true;
-                      return SlidingPlayerOverlay(
-                        animationController: _playerAnimController,
-                        isVisible: isVisible,
-                        bottomMargin: isLargeScreen
-                            ? 0.0
-                            : 54.0 + MediaQuery.of(context).padding.bottom,
+                      return Offstage(
+                        offstage: isSettingsTab,
+                        child: TickerMode(
+                          enabled: !isSettingsTab,
+                          child: IgnorePointer(
+                            ignoring: isSettingsTab,
+                            child: SlidingPlayerOverlay(
+                              animationController: _playerAnimController,
+                              isVisible: isVisible,
+                              bottomMargin: isLargeScreen
+                                  ? 0.0
+                                  : 54.0 + MediaQuery.of(context).padding.bottom,
+                            ),
+                          ),
+                        ),
                       );
                     },
                   ),

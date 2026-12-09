@@ -49,16 +49,20 @@ List<String> getTimeBasedMoodTags() {
 
   if (hour >= 5 && hour < 11) {
     // Morning
-    return ['morning motivation songs', 'workout songs', 'bhakti songs hindi'];
+    return [
+      'hindi motivational songs',
+      'punjabi workout songs',
+      'bhakti songs hindi',
+    ];
   } else if (hour >= 11 && hour < 17) {
     // Afternoon
-    return ['bollywood hits', 'trending songs', 'pop music'];
+    return ['bollywood hits', 'punjabi hit songs', 'haryanvi hit songs'];
   } else if (hour >= 17 && hour < 21) {
     // Evening
-    return ['drive songs', 'party songs', 'dance songs'];
+    return ['punjabi drive songs', 'haryanvi songs', 'hindi slowed reverb songs'];
   } else {
     // Night (9PM - 5AM)
-    return ['sad songs', 'lofi songs', 'relaxing music'];
+    return ['hindi sad songs', 'hindi slowed reverb lofi', 'punjabi sad songs'];
   }
 }
 

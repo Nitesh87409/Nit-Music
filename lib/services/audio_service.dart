@@ -38,6 +38,7 @@ import 'package:musify/services/listening_stats_service.dart';
 import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/proxy_manager.dart';
 import 'package:musify/services/settings_manager.dart';
+import 'package:musify/services/taste_profile_service.dart';
 import 'package:musify/utilities/map_utils.dart';
 import 'package:musify/utilities/media_duration.dart';
 import 'package:musify/utilities/mediaitem.dart';
@@ -107,6 +108,68 @@ class MusifyAudioHandler extends BaseAudioHandler {
   bool _pendingQueueRefillForce = false;
   int _queueGeneration = 0;
   final ValueNotifier<bool> isLoadingMoreUpNext = ValueNotifier<bool>(false);
+
+  Map? _tasteSessionSong;
+  Duration? _tasteSessionDuration;
+  Duration _tasteSessionListened = Duration.zero;
+  DateTime? _tasteSessionPlayStartedAt;
+  bool _tasteManualSkipPending = false;
+
+  void _accumulateTastePlayback({bool wasPlaying = false}) {
+    final startedAt = _tasteSessionPlayStartedAt;
+    if (startedAt != null) {
+      final elapsed = DateTime.now().difference(startedAt);
+      if (elapsed > Duration.zero && elapsed <= const Duration(hours: 1)) {
+        _tasteSessionListened += elapsed;
+      }
+    }
+    _tasteSessionPlayStartedAt = wasPlaying ? DateTime.now() : null;
+  }
+
+  void _startTasteSession(Map song, {Duration? duration}) {
+    _tasteSessionSong = cloneMap(song);
+    _tasteSessionDuration =
+        (duration != null && duration > Duration.zero)
+            ? duration
+            : _durationFromTasteSong(song);
+    _tasteSessionListened = Duration.zero;
+    _tasteSessionPlayStartedAt = DateTime.now();
+    _tasteManualSkipPending = false;
+    tasteProfileService.markPlayedNow(song);
+  }
+
+  Duration? _durationFromTasteSong(Map song) {
+    final raw = song['duration'];
+    if (raw is Duration) return raw > Duration.zero ? raw : null;
+    if (raw is num && raw > 0) return Duration(seconds: raw.toInt());
+    return null;
+  }
+
+  void _finishTasteSession({required bool completed, required bool wasPlaying}) {
+    if (_tasteSessionSong == null) {
+      _tasteManualSkipPending = false;
+      return;
+    }
+    _accumulateTastePlayback(wasPlaying: false);
+    final song = _tasteSessionSong!;
+    final listened = _tasteSessionListened;
+    final duration = _tasteSessionDuration;
+    final skippedManually = !completed && _tasteManualSkipPending;
+
+    _tasteSessionSong = null;
+    _tasteSessionDuration = null;
+    _tasteSessionListened = Duration.zero;
+    _tasteSessionPlayStartedAt = null;
+    _tasteManualSkipPending = false;
+
+    tasteProfileService.recordSessionOutcome(
+      song: song,
+      listened: listened,
+      totalDuration: duration,
+      completed: completed,
+      skippedManually: skippedManually,
+    );
+  }
 
   String? _lastError;
   int _consecutiveErrors = 0;
@@ -1256,6 +1319,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
           countCurrentTick: true,
           wasPlaying: true,
         );
+        _finishTasteSession(completed: true, wasPlaying: true);
 
         if (!sleepTimerExpired && !_completionEventPending) {
           _completionEventPending = true;
@@ -1424,21 +1488,27 @@ class MusifyAudioHandler extends BaseAudioHandler {
         triedSeeds.add(seedYtid);
 
         logger.log('_backgroundAddSongsToQueue: fetching for ytid $seedYtid');
-        nextRecommendedSongs.clear();
+        final existingQueueIds = _queueList
+            .whereType<Map>()
+            .map((s) => s['ytid']?.toString() ?? '')
+            .where((id) => id.isNotEmpty)
+            .toSet();
 
-        await getSimilarSong(seedYtid).timeout(
+        final songsToAdd = await getSimilarSong(
+          seedYtid,
+          excludeYtIds: existingQueueIds,
+          updateGlobal: false,
+        ).timeout(
           const Duration(seconds: 15),
           onTimeout: () {
             logger.log('Background song fetch timed out for $seedYtid');
+            return <Map<String, dynamic>>[];
           },
         );
-
-        final songsToAdd = List.from(nextRecommendedSongs);
-        nextRecommendedSongs.clear();
         if (generation != _queueGeneration || offlineMode.value) return;
 
         logger.log(
-          '_backgroundAddSongsToQueue: nextRecommendedSongs length = ${songsToAdd.length}',
+          '_backgroundAddSongsToQueue: fetched upNext candidates = ${songsToAdd.length}',
         );
         if (songsToAdd.isNotEmpty) {
           final upcomingAfterWait = math.max(
@@ -2843,6 +2913,11 @@ class MusifyAudioHandler extends BaseAudioHandler {
         }),
       );
       listeningStatsService.resumeListeningSession(currentSong: currentSong);
+      if (_tasteSessionSong == null && currentSong != null) {
+        _startTasteSession(currentSong!, duration: audioPlayer.duration);
+      } else {
+        _tasteSessionPlayStartedAt ??= DateTime.now();
+      }
     } catch (e, stackTrace) {
       logger.log('Error in play()', error: e, stackTrace: stackTrace);
       _lastError = e.toString();
@@ -2855,7 +2930,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
       listeningStatsService.recordListeningSessionProgress(
         wasPlaying: audioPlayer.playing,
       );
+      _accumulateTastePlayback(wasPlaying: false);
       unawaited(listeningStatsService.flush());
+      unawaited(tasteProfileService.flush());
       await audioPlayer.pause();
       persistPlaybackState();
     } catch (e, stackTrace) {
@@ -2880,6 +2957,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
         countCurrentTick: true,
         wasPlaying: audioPlayer.playing,
       );
+      _finishTasteSession(completed: false, wasPlaying: audioPlayer.playing);
+      unawaited(tasteProfileService.flush());
       await audioPlayer.stop();
       clearAbLoop();
       _resetPreloadingState();
@@ -2925,6 +3004,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
       listeningStatsService.recordListeningSessionProgress(
         wasPlaying: audioPlayer.playing,
       );
+      _accumulateTastePlayback(wasPlaying: audioPlayer.playing);
       await audioPlayer.seek(target);
       persistPlaybackState();
       unawaited(listeningStatsService.flush());
@@ -3058,6 +3138,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         listeningStatsService.recordListeningSessionProgress(
           wasPlaying: audioPlayer.playing,
         );
+        _accumulateTastePlayback(wasPlaying: false);
         pauseFuture = audioPlayer.pause();
       }
 
@@ -3313,6 +3394,11 @@ class MusifyAudioHandler extends BaseAudioHandler {
           wasPlaying: wasPlayingBeforeSwap,
         )
         ..startListeningSession(song, duration: audioPlayer.duration);
+      _finishTasteSession(completed: false, wasPlaying: false);
+      _startTasteSession(
+        song,
+        duration: resolvedDuration ?? audioPlayer.duration,
+      );
 
       if (effectiveTransitionId != -1) {
         _pendingSeekTracker.endTransition(effectiveTransitionId);
@@ -3540,6 +3626,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         countCurrentTick: true,
         wasPlaying: wasPlayingBeforeSwap,
       );
+      _finishTasteSession(completed: false, wasPlaying: wasPlayingBeforeSwap);
 
       if (_hardwareVolumeMultiplier != 1.0) {
         unawaited(audioPlayer.setVolume(_hardwareVolumeMultiplier));
@@ -3692,7 +3779,14 @@ class MusifyAudioHandler extends BaseAudioHandler {
         logger.log('Invalid song index: $newIndex');
         return;
       }
-      await _playFromQueue(newIndex);
+      if (newIndex != _currentQueueIndex) {
+        _tasteManualSkipPending = true;
+      }
+      try {
+        await _playFromQueue(newIndex);
+      } finally {
+        _tasteManualSkipPending = false;
+      }
     } catch (e, stackTrace) {
       logger.log('Error skipping to song', error: e, stackTrace: stackTrace);
     }
@@ -3706,10 +3800,20 @@ class MusifyAudioHandler extends BaseAudioHandler {
     _cancelPendingErrorRetry();
     try {
       if (_currentQueueIndex < _queueList.length - 1) {
-        await _playFromQueue(_currentQueueIndex + 1);
+        _tasteManualSkipPending = true;
+        try {
+          await _playFromQueue(_currentQueueIndex + 1);
+        } finally {
+          _tasteManualSkipPending = false;
+        }
       } else if (repeatNotifier.value == AudioServiceRepeatMode.all &&
           _queueList.isNotEmpty) {
-        await _playFromQueue(0);
+        _tasteManualSkipPending = true;
+        try {
+          await _playFromQueue(0);
+        } finally {
+          _tasteManualSkipPending = false;
+        }
       } else if (playNextSongAutomatically.value) {
         // At end of queue with auto-play enabled - trigger background fetch
         unawaited(_backgroundAddSongsToQueue());
@@ -3762,6 +3866,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
           song,
           duration: audioPlayer.duration,
         );
+        tasteProfileService.recordReplay(song);
+        _startTasteSession(song, duration: audioPlayer.duration);
         unawaited(updateRecentlyPlayed(song['ytid'], songFallback: song));
       persistPlaybackState();
       }

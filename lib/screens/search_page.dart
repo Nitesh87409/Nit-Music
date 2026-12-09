@@ -7,12 +7,13 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:musify/constants/app_constants.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
+import 'package:musify/screens/bottom_navigation_page.dart';
 import 'package:musify/services/common_services.dart';
 import 'package:musify/services/data_manager.dart';
 import 'package:musify/services/playlists_manager.dart';
+import 'package:musify/services/recommendation_engine.dart';
 import 'package:musify/services/router_service.dart';
-import 'package:musify/screens/bottom_navigation_page.dart';
-import 'package:musify/widgets/skeleton_loader.dart';
+import 'package:musify/services/taste_profile_service.dart';
 import 'package:musify/utilities/app_utils.dart';
 import 'package:musify/widgets/artist_bar.dart';
 import 'package:musify/widgets/confirmation_dialog.dart';
@@ -20,6 +21,7 @@ import 'package:musify/widgets/custom_search_bar.dart';
 import 'package:musify/widgets/mini_player_bottom_space.dart';
 import 'package:musify/widgets/playlist_bar.dart';
 import 'package:musify/widgets/section_title.dart';
+import 'package:musify/widgets/skeleton_loader.dart';
 import 'package:musify/widgets/song_bar.dart';
 
 class SearchPage extends StatefulWidget {
@@ -29,9 +31,386 @@ class SearchPage extends StatefulWidget {
   _SearchPageState createState() => _SearchPageState();
 }
 
+const int maxSearchHistoryEntries = 20;
+const int maxSearchSuggestions = 6;
+const int maxLocalSearchSuggestions = 3;
+
+enum SuggestionSource { history, library, remote }
+
+typedef SearchSuggestionEntry = ({String query, SuggestionSource source});
+
+class LocalSuggestionEntry {
+  const LocalSuggestionEntry({
+    required this.displayText,
+    required this.lowerText,
+    required this.foldedText,
+    required this.foldedTokens,
+    required this.source,
+    required this.priority,
+  });
+
+  final String displayText;
+  final String lowerText;
+  final String foldedText;
+  final List<String> foldedTokens;
+  final SuggestionSource source;
+  final int priority;
+}
+
+/// Trims, case-insensitively deduplicates (preserving first occurrence), and
+/// caps search history at [maxEntries].
+List<String> dedupeSearchHistory(
+  Iterable<dynamic> raw, {
+  int maxEntries = maxSearchHistoryEntries,
+}) {
+  final deduped = <String>[];
+  final seen = <String>{};
+  for (final item in raw) {
+    final cleaned = item?.toString().trim() ?? '';
+    if (cleaned.isEmpty) continue;
+    if (seen.add(cleaned.toLowerCase())) {
+      deduped.add(cleaned);
+      if (deduped.length >= maxEntries) break;
+    }
+  }
+  return deduped;
+}
+
+/// Folds Hinglish / Indic Roman spelling variations for local-only matching.
+String foldIndicRoman(String input) {
+  var s = input.trim().toLowerCase();
+  if (s.isEmpty) return '';
+  s = s.replaceAll(
+    RegExp(r'\bslowed\s*(?:&|\+|and)\s*reverb\b'),
+    'slowed reverb',
+  );
+  s = s.replaceAll(RegExp(r'[^a-z0-9\u0900-\u097F\u0A00-\u0A7F]+'), ' ');
+  s = s
+      .replaceAll('aa', 'a')
+      .replaceAll('ee', 'i')
+      .replaceAll('oo', 'u')
+      .replaceAll('ph', 'f')
+      .replaceAll('z', 'j')
+      .replaceAll('v', 'w');
+  s = s.replaceAllMapped(RegExp(r'([a-z])\1+'), (m) => m.group(1)!);
+  return s.replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
+List<LocalSuggestionEntry> buildLocalSuggestionIndex({
+  required Iterable<dynamic> searchHistory,
+  required List<Map<String, dynamic>> topAffinityArtists,
+  required Iterable<dynamic> likedSongs,
+  required Iterable<dynamic> recentlyPlayed,
+  required Iterable<dynamic> offlineSongs,
+}) {
+  final entries = <LocalSuggestionEntry>[];
+  final seenLower = <String>{};
+
+  void addCandidate(
+    String rawText, {
+    required SuggestionSource source,
+    required int priority,
+  }) {
+    final display = rawText.trim();
+    if (display.length < 2) return;
+    final lower = display.toLowerCase();
+    if (lower == 'unknown' ||
+        lower == 'unknown artist' ||
+        lower == 'various artists') {
+      return;
+    }
+    if (!seenLower.add(lower)) return;
+    final folded = foldIndicRoman(display);
+    if (folded.isEmpty) return;
+    entries.add(
+      LocalSuggestionEntry(
+        displayText: display,
+        lowerText: lower,
+        foldedText: folded,
+        foldedTokens: folded.split(' '),
+        source: source,
+        priority: priority,
+      ),
+    );
+  }
+
+  for (final query in dedupeSearchHistory(searchHistory)) {
+    addCandidate(query, source: SuggestionSource.history, priority: 0);
+  }
+
+  for (final artist in topAffinityArtists) {
+    final name =
+        artist['name']?.toString().trim() ??
+        artist['key']?.toString().trim() ??
+        '';
+    if (name.isNotEmpty) {
+      addCandidate(name, source: SuggestionSource.library, priority: 1);
+    }
+  }
+
+  void addSongs(Iterable<dynamic> songs, int basePriority) {
+    for (final song in songs) {
+      if (song is! Map) continue;
+      final primaryArtist = TasteProfileService.extractPrimaryArtistName(song);
+      if (primaryArtist.isNotEmpty) {
+        addCandidate(
+          primaryArtist,
+          source: SuggestionSource.library,
+          priority: basePriority,
+        );
+      }
+      final rawArtists = song['artist']?.toString() ?? '';
+      if (rawArtists.isNotEmpty) {
+        for (final part in rawArtists.split(
+          RegExp(r'\s*(?:,|&|•|\||feat\.?|ft\.?)\s*', caseSensitive: false),
+        )) {
+          if (part.trim().isNotEmpty) {
+            addCandidate(
+              part,
+              source: SuggestionSource.library,
+              priority: basePriority,
+            );
+          }
+        }
+      }
+      final title = song['title']?.toString() ?? '';
+      if (title.isNotEmpty) {
+        addCandidate(
+          title,
+          source: SuggestionSource.library,
+          priority: basePriority + 1,
+        );
+      }
+    }
+  }
+
+  addSongs(likedSongs, 2);
+  addSongs(recentlyPlayed, 4);
+  addSongs(offlineSongs, 6);
+
+  return entries;
+}
+
+List<SearchSuggestionEntry> matchLocalSuggestions(
+  String query,
+  List<LocalSuggestionEntry> index, {
+  int limit = maxLocalSearchSuggestions,
+}) {
+  final trimmed = query.trim();
+  if (trimmed.isEmpty || index.isEmpty || limit <= 0) return const [];
+
+  final lowerQuery = trimmed.toLowerCase();
+  final foldedQuery = foldIndicRoman(trimmed);
+  if (foldedQuery.isEmpty) return const [];
+  final queryTokens = foldedQuery.split(' ');
+
+  final scored =
+      <({LocalSuggestionEntry entry, int tier, int rawPrefixBias, int idx})>[];
+
+  for (var i = 0; i < index.length; i++) {
+    final entry = index[i];
+    final isRawPrefix = entry.lowerText.startsWith(lowerQuery);
+    final isFoldedPrefix = entry.foldedText.startsWith(foldedQuery);
+    final isWordPrefix = entry.foldedTokens.any(
+      (token) => token.startsWith(foldedQuery),
+    );
+
+    int? tier;
+    if (isRawPrefix || isFoldedPrefix) {
+      tier = 0;
+    } else if (isWordPrefix) {
+      tier = 1;
+    } else if (queryTokens.length > 1 &&
+        queryTokens.every(
+          (qt) =>
+              entry.foldedTokens.any((et) => et.startsWith(qt)) ||
+              entry.foldedText.contains(qt),
+        )) {
+      tier = 2;
+    } else if (foldedQuery.length >= 3 &&
+        entry.foldedText.contains(foldedQuery)) {
+      tier = 3;
+    }
+
+    if (tier != null) {
+      scored.add((
+        entry: entry,
+        tier: tier,
+        rawPrefixBias: isRawPrefix ? 0 : 1,
+        idx: i,
+      ));
+    }
+  }
+
+  scored.sort((a, b) {
+    final tierCmp = a.tier.compareTo(b.tier);
+    if (tierCmp != 0) return tierCmp;
+    final priorityCmp = a.entry.priority.compareTo(b.entry.priority);
+    if (priorityCmp != 0) return priorityCmp;
+    final rawCmp = a.rawPrefixBias.compareTo(b.rawPrefixBias);
+    if (rawCmp != 0) return rawCmp;
+    return a.idx.compareTo(b.idx);
+  });
+
+  return [
+    for (final hit in scored.take(limit))
+      (query: hit.entry.displayText, source: hit.entry.source),
+  ];
+}
+
+final RegExp _alphaNumericUnicodePattern = RegExp(
+  r'[\p{L}\p{N}]',
+  unicode: true,
+);
+final RegExp _emojiSuggestionPattern = RegExp(
+  r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]',
+  unicode: true,
+);
+final RegExp _bhojpuriIntentHintPattern = RegExp(
+  r'\b(bhojpu\w*|khesar\w*|nirahua|amrapali|magahi|maithili|khortha|chhath)\b',
+  caseSensitive: false,
+);
+final RegExp _foreignIntentHintPattern = RegExp(
+  r'\b(english|k-?pop|billboard|spotify|taylor|ariana|weeknd|billie|'
+  r'eminem|drake|bieber|sheeran|coldplay|shawn|dua\s*lipa|bruno\s*mars|'
+  r'lady\s*gaga|sabrina|kendrick|travis\s*scott|post\s*malone|korean|'
+  r'spanish|french)\b',
+  caseSensitive: false,
+);
+
+final List<({String keyword, RegExp regex})> _junkSuggestionRules = [
+  (keyword: 'ringtone', regex: RegExp(r'\bringtones?\b', caseSensitive: false)),
+  (
+    keyword: 'song maker',
+    regex: RegExp(r'\bsong\s+maker\b', caseSensitive: false),
+  ),
+  (
+    keyword: 'song generator',
+    regex: RegExp(r'\bsong\s+generator\b', caseSensitive: false),
+  ),
+  (
+    keyword: 'whatsapp status',
+    regex: RegExp(r'\bwhatsapp\s+status\b', caseSensitive: false),
+  ),
+  (
+    keyword: 'status video',
+    regex: RegExp(r'\bstatus\s+video\b', caseSensitive: false),
+  ),
+  (keyword: 'karaoke', regex: RegExp(r'\bkaraoke\b', caseSensitive: false)),
+  (keyword: 'reaction', regex: RegExp(r'\breactions?\b', caseSensitive: false)),
+  (
+    keyword: 'lyrics list',
+    regex: RegExp(r'\blyrics\s+list\b', caseSensitive: false),
+  ),
+];
+
+bool isAllowedRemoteSuggestion(
+  String candidate, {
+  required String typedQuery,
+}) {
+  final clean = candidate.trim();
+  if (clean.isEmpty) return false;
+
+  final queryClean = typedQuery.trim();
+  final queryLower = queryClean.toLowerCase();
+  final hasEmojiInQuery = _emojiSuggestionPattern.hasMatch(queryClean);
+  if (!hasEmojiInQuery && _emojiSuggestionPattern.hasMatch(clean)) {
+    return false;
+  }
+  if (!hasEmojiInQuery && !_alphaNumericUnicodePattern.hasMatch(clean)) {
+    return false;
+  }
+
+  for (final rule in _junkSuggestionRules) {
+    if (rule.regex.hasMatch(clean) && !queryLower.contains(rule.keyword)) {
+      return false;
+    }
+  }
+
+  final candidateMap = <String, dynamic>{'title': clean};
+  final queryMap = <String, dynamic>{'title': queryClean};
+
+  final allowBhojpuri =
+      RecommendationEngine.isBhojpuriContent(queryMap) ||
+      _bhojpuriIntentHintPattern.hasMatch(queryClean);
+  if (!allowBhojpuri && RecommendationEngine.isBhojpuriContent(candidateMap)) {
+    return false;
+  }
+
+  final allowForeign =
+      RecommendationEngine.isExplicitEnglishOrForeignContent(queryMap) ||
+      _foreignIntentHintPattern.hasMatch(queryClean);
+  if (!allowForeign &&
+      RecommendationEngine.isExplicitEnglishOrForeignContent(candidateMap)) {
+    return false;
+  }
+
+  return true;
+}
+
+List<SearchSuggestionEntry> blendSearchSuggestions({
+  required String typedQuery,
+  required List<LocalSuggestionEntry> localIndex,
+  required List<String> remoteSuggestions,
+  int maxTotal = maxSearchSuggestions,
+  int maxLocal = maxLocalSearchSuggestions,
+}) {
+  final blended = <SearchSuggestionEntry>[];
+  final seenLower = <String>{};
+
+  for (final local in matchLocalSuggestions(
+    typedQuery,
+    localIndex,
+    limit: maxLocal,
+  )) {
+    final clean = local.query.trim();
+    if (clean.isEmpty) continue;
+    if (seenLower.add(clean.toLowerCase())) {
+      blended.add((query: clean, source: local.source));
+      if (blended.length >= maxTotal) return blended;
+    }
+  }
+
+  for (final remote in remoteSuggestions) {
+    final clean = remote.trim();
+    if (clean.isEmpty) continue;
+    if (!isAllowedRemoteSuggestion(clean, typedQuery: typedQuery)) continue;
+    if (seenLower.add(clean.toLowerCase())) {
+      blended.add((query: clean, source: SuggestionSource.remote));
+      if (blended.length >= maxTotal) break;
+    }
+  }
+
+  return blended;
+}
+
+/// Splits [suggestion] into matched typed prefix + predictive suffix when
+/// safe to slice at UTF-16 code unit boundary; returns `null` for fuzzy or
+/// Unicode-expanding matches so callers fall back cleanly to neutral text.
+({String typedPrefix, String remaining})? splitSuggestionHighlightPrefix(
+  String suggestion,
+  String typedQuery,
+) {
+  final currentLower = typedQuery.trimLeft().toLowerCase();
+  if (currentLower.isEmpty || currentLower.length > suggestion.length) {
+    return null;
+  }
+  if (!suggestion.toLowerCase().startsWith(currentLower)) {
+    return null;
+  }
+  return (
+    typedPrefix: suggestion.substring(0, currentLower.length),
+    remaining: suggestion.substring(currentLower.length),
+  );
+}
+
 // Global ValueNotifier for search history to make it reactive
 final ValueNotifier<List> searchHistoryNotifier = ValueNotifier<List>(
-  Hive.box('user').get('searchHistory', defaultValue: []),
+  dedupeSearchHistory(
+    (Hive.box('user').get('searchHistory', defaultValue: const [])
+            as Iterable?) ??
+        const [],
+  ),
 );
 
 // Backward compatibility - keep the global variable for existing code
@@ -41,21 +420,23 @@ set searchHistory(List value) {
 }
 
 void reloadSearchHistoryFromStorage() {
-  searchHistoryNotifier.value = Hive.box(
-    'user',
-  ).get('searchHistory', defaultValue: []);
+  searchHistoryNotifier.value = dedupeSearchHistory(
+    (Hive.box('user').get('searchHistory', defaultValue: const [])
+            as Iterable?) ??
+        const [],
+  );
 }
 
 // ─── Mood Chip definitions ───
 const List<Map<String, String>> _moodChips = [
-  {'label': 'Workout', 'query': 'workout songs'},
   {'label': 'Sad', 'query': 'sad songs hindi'},
-  {'label': 'Drive', 'query': 'drive songs'},
-  {'label': 'Trending', 'query': 'trending songs'},
-  {'label': 'Lofi', 'query': 'lofi songs'},
-  {'label': 'Party', 'query': 'party songs'},
-  {'label': 'Bhakti', 'query': 'bhakti songs hindi'},
+  {'label': 'Punjabi', 'query': 'punjabi hit songs'},
+  {'label': 'Haryanvi', 'query': 'haryanvi hit songs'},
+  {'label': 'Slowed & Reverb', 'query': 'hindi slowed and reverb songs'},
+  {'label': 'Motivational', 'query': 'hindi motivational songs'},
   {'label': 'Bollywood', 'query': 'bollywood hits'},
+  {'label': 'Drive', 'query': 'punjabi hindi drive songs'},
+  {'label': 'Bhakti', 'query': 'bhakti songs hindi'},
 ];
 
 /// Interleaves 1 then 2 playlists after every [chunkSize] songs for search `'All'`.
@@ -87,18 +468,22 @@ class _SearchPageState extends State<SearchPage> {
   final FocusNode _inputNode = FocusNode();
   final ScrollController _scrollController = ScrollController();
   final ValueNotifier<bool> _fetchingSongs = ValueNotifier(false);
-  bool _isLoadingMoreSongs = false;
+  final ValueNotifier<bool> _loadingMoreSongsNotifier = ValueNotifier(false);
   dynamic _songsNextPage;
+  int _searchSessionToken = 0;
+  final Set<String> _loadedSongIds = {};
+  List<({bool isPlaylist, int index})> _cachedInterleavedItems = const [];
+  int _cachedNextPlaylistIndex = 0;
   int maxSongsInList = 15;
   List<dynamic> _songsSearchResult = [];
   List<Map<String, dynamic>> _artistsSearchResult = [];
   List<dynamic> _albumsSearchResult = [];
   List<dynamic> _playlistsSearchResult = [];
-  List<String> _suggestionsList = [];
+  final ValueNotifier<List<SearchSuggestionEntry>> _suggestionsNotifier =
+      ValueNotifier<List<SearchSuggestionEntry>>(const []);
+  List<LocalSuggestionEntry> _localIndex = const [];
   Timer? _debounce;
-  Timer? _liveSearchDebounce;
   int _latestSuggestionRequest = 0;
-  int _latestLiveSearchRequest = 0;
 
   // Search Stack (Industry back navigation)
   final List<String> _searchStack = [];
@@ -124,48 +509,183 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
+    _rebuildLocalIndex();
+    searchHistoryNotifier.addListener(_rebuildLocalIndex);
+    userLikedSongsList.addListener(_rebuildLocalIndex);
+    userRecentlyPlayed.addListener(_rebuildLocalIndex);
+    userOfflineSongs.addListener(_rebuildLocalIndex);
     _inputNode.addListener(_onFocusChange);
     _scrollController.addListener(_onScroll);
     searchTabReselectNotifier.addListener(_onReselectTab);
     _loadRecommendations();
   }
 
+  void _rebuildLocalIndex() {
+    _localIndex = buildLocalSuggestionIndex(
+      searchHistory: searchHistoryNotifier.value,
+      topAffinityArtists: tasteProfileService.topAffinityArtists(),
+      likedSongs: userLikedSongsList.value,
+      recentlyPlayed: userRecentlyPlayed.value,
+      offlineSongs: userOfflineSongs.value,
+    );
+  }
+
+  bool _listContentsEqual(List a, List b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  void _updateSuggestions(List<SearchSuggestionEntry> next) {
+    final prev = _suggestionsNotifier.value;
+    if (prev.isEmpty && next.isEmpty) return;
+    final wasEmpty = prev.isEmpty;
+    _suggestionsNotifier.value = next;
+    if (mounted && wasEmpty != next.isEmpty) {
+      setState(() {});
+    }
+  }
+
+  void _clearSearchSession({bool clearText = false, bool resetFilter = true}) {
+    if (clearText) {
+      _searchBar.clear();
+    }
+    _debounce?.cancel();
+    _latestSuggestionRequest++;
+    _searchSessionToken++;
+    _fetchingSongs.value = false;
+    _loadingMoreSongsNotifier.value = false;
+    _songsSearchResult = [];
+    _artistsSearchResult = [];
+    _albumsSearchResult = [];
+    _playlistsSearchResult = [];
+    _loadedSongIds.clear();
+    _songsNextPage = null;
+    if (resetFilter) {
+      _activeFilter = 'All';
+    }
+    _rebuildInterleavedOrder();
+    _suggestionsNotifier.value = const [];
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _onSearchQueryChanged(String value) {
+    _debounce?.cancel();
+    final requestId = ++_latestSuggestionRequest;
+    final trimmed = value.trim();
+
+    if (trimmed.isEmpty) {
+      _clearSearchSession();
+      return;
+    }
+
+    final localHits = matchLocalSuggestions(trimmed, _localIndex);
+    _updateSuggestions(localHits);
+
+    if (trimmed.length < 2) return;
+
+    _debounce = Timer(const Duration(milliseconds: 220), () async {
+      final remoteSuggestions = await getSearchSuggestions(trimmed);
+      if (!mounted ||
+          requestId != _latestSuggestionRequest ||
+          _searchBar.text.trim() != trimmed) {
+        return;
+      }
+
+      final blended = blendSearchSuggestions(
+        typedQuery: trimmed,
+        localIndex: _localIndex,
+        remoteSuggestions: remoteSuggestions,
+      );
+      _updateSuggestions(blended);
+    });
+  }
+
+  void _populateQuery(String q) {
+    final trimmed = q.trim();
+    _searchBar.value = TextEditingValue(
+      text: trimmed,
+      selection: TextSelection.collapsed(offset: trimmed.length),
+    );
+    _inputNode.requestFocus();
+    _onSearchQueryChanged(trimmed);
+  }
+
+  void _rebuildInterleavedOrder() {
+    final songsCount = _songsSearchResult.length;
+    final playlistsCount = _playlistsSearchResult.length > maxSongsInList
+        ? maxSongsInList
+        : _playlistsSearchResult.length;
+    final effectivePlaylistsCount =
+        _activeFilter == 'All' ? playlistsCount : 0;
+    _cachedInterleavedItems = buildInterleavedSongPlaylistOrder(
+      songCount: songsCount,
+      playlistCount: effectivePlaylistsCount,
+    );
+    var maxPlaylistIdx = -1;
+    for (final entry in _cachedInterleavedItems) {
+      if (entry.isPlaylist && entry.index > maxPlaylistIdx) {
+        maxPlaylistIdx = entry.index;
+      }
+    }
+    _cachedNextPlaylistIndex = maxPlaylistIdx + 1;
+  }
+
   void _onReselectTab() {
     if (mounted) {
-      _searchBar.clear();
-      setState(() {
-        _songsSearchResult.clear();
-        _artistsSearchResult.clear();
-        _albumsSearchResult.clear();
-        _playlistsSearchResult.clear();
-        _suggestionsList.clear();
-        _activeFilter = 'All';
-      });
+      _clearSearchSession(clearText: true);
       _inputNode.unfocus();
     }
   }
 
   void _onScroll() {
-    if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 300) {
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.maxScrollExtent > 0 && pos.pixels >= pos.maxScrollExtent - 350) {
       _loadMoreSongs();
     }
   }
 
   Future<void> _loadMoreSongs() async {
-    if (_isLoadingMoreSongs || _songsNextPage == null || (_activeFilter != 'Songs' && _activeFilter != 'All')) return;
-    
-    setState(() {
-      _isLoadingMoreSongs = true;
-    });
-    
-    final results = await fetchNextSongsList(_songsNextPage);
-    
-    if (mounted) {
-      setState(() {
-        _songsSearchResult.addAll(results['songs'] ?? []);
-        _songsNextPage = results['nextPage'];
-        _isLoadingMoreSongs = false;
-      });
+    if (_loadingMoreSongsNotifier.value ||
+        _songsNextPage == null ||
+        (_activeFilter != 'Songs' && _activeFilter != 'All')) {
+      return;
+    }
+
+    final sessionToken = _searchSessionToken;
+    _loadingMoreSongsNotifier.value = true;
+
+    try {
+      final results = await fetchNextSongsList(_songsNextPage);
+      if (!mounted || sessionToken != _searchSessionToken) return;
+
+      final rawNextSongs = results['songs'] as List<dynamic>? ?? const [];
+      final newSongs = <dynamic>[];
+      for (final song in rawNextSongs) {
+        final id = song is Map ? (song['ytid']?.toString().trim() ?? '') : '';
+        if (id.isEmpty || _loadedSongIds.add(id)) {
+          newSongs.add(song);
+        }
+      }
+
+      if (mounted && sessionToken == _searchSessionToken) {
+        setState(() {
+          if (newSongs.isNotEmpty) {
+            _songsSearchResult.addAll(newSongs);
+          }
+          _songsNextPage = results['nextPage'];
+          _rebuildInterleavedOrder();
+        });
+      }
+    } finally {
+      if (mounted && sessionToken == _searchSessionToken) {
+        _loadingMoreSongsNotifier.value = false;
+      }
     }
   }
 
@@ -197,16 +717,16 @@ class _SearchPageState extends State<SearchPage> {
 
   Future<void> _submitSearch([String? query]) async {
     if (query != null) {
-      _searchBar.text = query;
-      _searchBar.selection = TextSelection.fromPosition(
-        TextPosition(offset: _searchBar.text.length),
+      final trimmed = query.trim();
+      _searchBar.value = TextEditingValue(
+        text: trimmed,
+        selection: TextSelection.collapsed(offset: trimmed.length),
       );
     }
 
     _latestSuggestionRequest++;
     _debounce?.cancel();
-    _suggestionsList = [];
-    if (mounted) setState(() {});
+    _updateSuggestions(const []);
 
     await search();
     _inputNode.unfocus();
@@ -214,6 +734,10 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   void dispose() {
+    searchHistoryNotifier.removeListener(_rebuildLocalIndex);
+    userLikedSongsList.removeListener(_rebuildLocalIndex);
+    userRecentlyPlayed.removeListener(_rebuildLocalIndex);
+    userOfflineSongs.removeListener(_rebuildLocalIndex);
     searchTabReselectNotifier.removeListener(_onReselectTab);
     _inputNode.removeListener(_onFocusChange);
     _scrollController.removeListener(_onScroll);
@@ -221,66 +745,85 @@ class _SearchPageState extends State<SearchPage> {
     _searchBar.dispose();
     _inputNode.dispose();
     _fetchingSongs.dispose();
+    _loadingMoreSongsNotifier.dispose();
+    _suggestionsNotifier.dispose();
     _debounce?.cancel();
-    _liveSearchDebounce?.cancel();
     super.dispose();
   }
 
-  Future<void> search({int? requestId}) async {
-    final query = _searchBar.text;
+  Future<void> search() async {
+    final query = _searchBar.text.trim();
 
     if (query.isEmpty) {
-      _songsSearchResult = [];
-      _artistsSearchResult = [];
-      _albumsSearchResult = [];
-      _playlistsSearchResult = [];
-      _suggestionsList = [];
-      _activeFilter = 'All'; // Reset filter when search is cleared
-      if (mounted) setState(() {});
+      _clearSearchSession();
       return;
     }
-    
-    _fetchingSongs.value = true;
-    final optimizedQuery = query;
 
-    if (!_isHandlingBack && optimizedQuery.isNotEmpty) {
-      if (_searchStack.isEmpty || _searchStack.last != optimizedQuery) {
-        _searchStack.add(optimizedQuery);
+    final sessionToken = ++_searchSessionToken;
+    _loadingMoreSongsNotifier.value = false;
+    _fetchingSongs.value = true;
+
+    if (!_isHandlingBack) {
+      if (_searchStack.isEmpty ||
+          _searchStack.last.toLowerCase() != query.toLowerCase()) {
+        _searchStack.add(query);
       }
     }
     _isHandlingBack = false;
 
-    if (!searchHistory.contains(optimizedQuery)) {
-      final updatedHistory = List.from(searchHistory)..insert(0, optimizedQuery);
+    final updatedHistory = dedupeSearchHistory([
+      query,
+      ...searchHistoryNotifier.value,
+    ]);
+    if (!_listContentsEqual(searchHistoryNotifier.value, updatedHistory)) {
       searchHistoryNotifier.value = updatedHistory;
       unawaited(addOrUpdateData<List>('user', 'searchHistory', updatedHistory));
     }
 
     try {
       final results = await Future.wait<dynamic>([
-        fetchSongsListWithPagination(optimizedQuery).timeout(const Duration(seconds: 8), onTimeout: () => {'songs': <dynamic>[], 'nextPage': null}),
-        searchArtists(optimizedQuery, limit: 5).timeout(const Duration(seconds: 4), onTimeout: () => <Map<String, dynamic>>[]),
+        fetchSongsListWithPagination(query).timeout(
+          const Duration(seconds: 8),
+          onTimeout: () => {'songs': <dynamic>[], 'nextPage': null},
+        ),
+        searchArtists(query).timeout(
+          const Duration(seconds: 4),
+          onTimeout: () => <Map<String, dynamic>>[],
+        ),
         Future.value(<dynamic>[]),
-        getPlaylists(query: optimizedQuery).timeout(const Duration(seconds: 10), onTimeout: () => <dynamic>[]),
+        getPlaylists(query: query).timeout(
+          const Duration(seconds: 10),
+          onTimeout: () => <dynamic>[],
+        ),
       ]);
 
-      if (requestId != null && requestId != _latestLiveSearchRequest) {
-        return; // Ignore results if a newer request was made
+      if (sessionToken != _searchSessionToken) {
+        return;
       }
 
       final songData = results[0] as Map<String, dynamic>;
       _songsSearchResult = List<dynamic>.from(songData['songs'] ?? []);
       _songsNextPage = songData['nextPage'];
-      
+
       _artistsSearchResult = (results[1] as List)
           .whereType<Map>()
           .map(Map<String, dynamic>.from)
           .toList();
       if (_songsSearchResult.isEmpty && _artistsSearchResult.isNotEmpty) {
         _songsSearchResult = await _fetchSongsForResolvedArtist(query);
+        if (!mounted || sessionToken != _searchSessionToken) return;
       }
+      _loadedSongIds
+        ..clear()
+        ..addAll(
+          _songsSearchResult
+              .whereType<Map>()
+              .map((s) => s['ytid']?.toString().trim() ?? '')
+              .where((id) => id.isNotEmpty),
+        );
       _albumsSearchResult = results[2];
       _playlistsSearchResult = results[3];
+      _rebuildInterleavedOrder();
     } catch (e, stackTrace) {
       logger.log(
         'Error while searching online songs',
@@ -288,8 +831,10 @@ class _SearchPageState extends State<SearchPage> {
         stackTrace: stackTrace,
       );
     } finally {
-      _fetchingSongs.value = false;
-      if (mounted) setState(() {});
+      if (mounted && sessionToken == _searchSessionToken) {
+        _fetchingSongs.value = false;
+        setState(() {});
+      }
     }
   }
 
@@ -323,15 +868,21 @@ class _SearchPageState extends State<SearchPage> {
     final colorScheme = Theme.of(context).colorScheme;
 
     return PopScope(
-      canPop: _searchStack.isEmpty && _suggestionsList.isEmpty && !_inputNode.hasFocus,
+      canPop:
+          _searchStack.isEmpty &&
+          _suggestionsNotifier.value.isEmpty &&
+          !_inputNode.hasFocus,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
 
-        if (_inputNode.hasFocus || _suggestionsList.isNotEmpty) {
+        if (_inputNode.hasFocus || _suggestionsNotifier.value.isNotEmpty) {
           _inputNode.unfocus();
-          setState(() {
-            _suggestionsList.clear();
-          });
+          _debounce?.cancel();
+          _latestSuggestionRequest++;
+          if (_suggestionsNotifier.value.isNotEmpty) {
+            _suggestionsNotifier.value = const [];
+          }
+          setState(() {});
           return;
         }
 
@@ -339,11 +890,14 @@ class _SearchPageState extends State<SearchPage> {
           _searchStack.removeLast(); // Remove current search
           if (_searchStack.isNotEmpty) {
             _isHandlingBack = true;
-            _searchBar.text = _searchStack.last;
-            search();
+            final previous = _searchStack.last;
+            _searchBar.value = TextEditingValue(
+              text: previous,
+              selection: TextSelection.collapsed(offset: previous.length),
+            );
+            unawaited(search());
           } else {
-            _searchBar.clear();
-            search();
+            _clearSearchSession(clearText: true);
           }
         }
       },
@@ -352,118 +906,81 @@ class _SearchPageState extends State<SearchPage> {
         child: GestureDetector(
           onTap: _inputNode.unfocus,
           behavior: HitTestBehavior.translucent,
-          child: SingleChildScrollView(
+          child: CustomScrollView(
             controller: _scrollController,
-            padding: commonSingleChildScrollViewPadding,
-            child: Column(
-              children: <Widget>[
-                // ─── Search Bar ───
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final isWide = constraints.maxWidth > 600;
-                    final bar = ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: isWide ? 600 : double.infinity,
-                      ),
-                      child: CustomSearchBar(
-                        loadingProgressNotifier: _fetchingSongs,
-                        controller: _searchBar,
-                        focusNode: _inputNode,
-                        labelText: '${context.l10n!.search}...',
-                        onChanged: (value) {
-                          // debounce suggestions to avoid rapid API calls
-                          _debounce?.cancel();
-                          final query = value;
-                          final requestId = ++_latestSuggestionRequest;
-
-                          // Clear suggestions immediately if input is empty
-                          if (query.isEmpty) {
-                            _suggestionsList = [];
-                            if (mounted) setState(() {});
-                            return;
+            slivers: [
+              SliverPadding(
+                padding: commonSingleChildScrollViewPadding,
+                sliver: SliverMainAxisGroup(
+                  slivers: <Widget>[
+                    // ─── Search Bar ───
+                    SliverToBoxAdapter(
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final isWide = constraints.maxWidth > 600;
+                          final bar = ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: isWide ? 600 : double.infinity,
+                            ),
+                            child: CustomSearchBar(
+                              loadingProgressNotifier: _fetchingSongs,
+                              controller: _searchBar,
+                              focusNode: _inputNode,
+                              labelText: '${context.l10n!.search}...',
+                              onChanged: _onSearchQueryChanged,
+                              onSubmitted: (String value) {
+                                _submitSearch();
+                              },
+                            ),
+                          );
+                          if (isWide) {
+                            return Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [bar],
+                            );
+                          } else {
+                            return bar;
                           }
-
-                          _debounce = Timer(
-                            const Duration(milliseconds: 300),
-                            () async {
-                              // Append 'song' to get music-related suggestions only
-                              String searchQuery = query;
-                              
-                              searchQuery = searchQuery.toLowerCase().endsWith('song') 
-                                  ? searchQuery 
-                                  : '$searchQuery song';
-                              
-                              final searchSuggestions = await getSearchSuggestions(
-                                searchQuery,
-                              );
-
-                              if (!mounted ||
-                                  requestId != _latestSuggestionRequest ||
-                                  _searchBar.text != query) {
-                                return;
-                              }
-
-                              // Limit to 5 suggestions so it doesn't take up the whole screen
-                              _suggestionsList = List<String>.from(
-                                searchSuggestions,
-                              ).take(5).toList();
-                              
-                              if (mounted) setState(() {});
-                            },
-                          );
-
-                          // Phase 2: Live Search Debounce (700ms) for heavy API calls
-                          _liveSearchDebounce?.cancel();
-                          final liveRequestId = ++_latestLiveSearchRequest;
-                          
-                          _liveSearchDebounce = Timer(
-                            const Duration(milliseconds: 700),
-                            () async {
-                              if (_searchBar.text.trim().length >= 2) {
-                                await search(requestId: liveRequestId);
-                              }
-                            },
-                          );
-                        },
-                        onSubmitted: (String value) {
-                          _submitSearch();
                         },
                       ),
-                    );
-                    if (isWide) {
-                      return Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [bar],
-                      );
-                    } else {
-                      return bar;
-                    }
-                  },
-                ),
+                    ),
 
-                // ─── Main Content Area ───
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 200),
-                  child: (_suggestionsList.isNotEmpty || _hasSearchResults)
-                      ? Column(
-                          key: ValueKey('search-active-${_searchBar.text}'),
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (_hasSearchResults || _searchBar.text.isNotEmpty)
-                              _buildSearchFilters(colorScheme),
-                            if (_suggestionsList.isNotEmpty)
-                              _buildSuggestionsList(colorScheme),
-                            if (_hasSearchResults)
-                              _buildSearchResults(context, primaryColor),
-                          ],
-                        )
-                      : _buildHomeContent(context, primaryColor, colorScheme),
+                    // ─── Main Content Area ───
+                    if (_suggestionsNotifier.value.isNotEmpty ||
+                        _hasSearchResults) ...[
+                      if (_hasSearchResults)
+                        SliverToBoxAdapter(
+                          child: _buildSearchFilters(colorScheme),
+                        ),
+                      SliverToBoxAdapter(
+                        child: ValueListenableBuilder<List<SearchSuggestionEntry>>(
+                          valueListenable: _suggestionsNotifier,
+                          builder: (context, suggestions, _) {
+                            if (suggestions.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            return _buildSuggestionsList(
+                              suggestions,
+                              colorScheme,
+                            );
+                          },
+                        ),
+                      ),
+                      if (_hasSearchResults)
+                        ..._buildSearchResultSlivers(context, primaryColor),
+                    ] else
+                      ..._buildHomeContentSlivers(
+                        context,
+                        primaryColor,
+                        colorScheme,
+                      ),
+                    const SliverMiniPlayerBottomSpace(),
+                  ],
                 ),
-                const MiniPlayerBottomSpace(),
-              ],
-            ),
+              ),
+            ],
           ),
-          ),
+        ),
         ),
       ),
     );
@@ -502,6 +1019,7 @@ class _SearchPageState extends State<SearchPage> {
               onPressed: () {
                 setState(() {
                   _activeFilter = filter['value']!;
+                  _rebuildInterleavedOrder();
                 });
                 _inputNode.unfocus();
               },
@@ -513,43 +1031,72 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   // ─── Suggestions List (while typing) ───
-  Widget _buildSuggestionsList(ColorScheme colorScheme) {
-    final currentText = _searchBar.text.toLowerCase();
-    
+  Widget _buildSuggestionsList(
+    List<SearchSuggestionEntry> suggestions,
+    ColorScheme colorScheme,
+  ) {
+    final currentText = _searchBar.text;
+
     return Column(
-      key: ValueKey('suggestions-${_suggestionsList.length}-$currentText'),
       children: [
-        for (int index = 0; index < _suggestionsList.length; index++)
+        for (var index = 0; index < suggestions.length; index++)
           Builder(
             builder: (context) {
-              final query = _suggestionsList[index];
-              final queryLower = query.toLowerCase();
-              
-              Widget titleWidget;
-              if (queryLower.startsWith(currentText) && currentText.isNotEmpty) {
-                final remaining = query.substring(currentText.length);
-                titleWidget = RichText(
-                  text: TextSpan(
-                    text: query.substring(0, currentText.length),
-                    style: TextStyle(color: colorScheme.onSurfaceVariant, fontSize: 16),
+              final entry = suggestions[index];
+              final query = entry.query;
+              final highlight = splitSuggestionHighlightPrefix(
+                query,
+                currentText,
+              );
+
+              final Widget titleWidget;
+              if (highlight != null) {
+                titleWidget = Text.rich(
+                  TextSpan(
+                    text: highlight.typedPrefix,
+                    style: TextStyle(
+                      color: colorScheme.onSurfaceVariant,
+                      fontSize: 16,
+                    ),
                     children: [
                       TextSpan(
-                        text: remaining,
-                        style: TextStyle(color: colorScheme.onSurface, fontWeight: FontWeight.bold, fontSize: 16),
+                        text: highlight.remaining,
+                        style: TextStyle(
+                          color: colorScheme.onSurface,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                        ),
                       ),
                     ],
                   ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 );
               } else {
-                titleWidget = Text(query, style: TextStyle(color: colorScheme.onSurface, fontSize: 16));
+                titleWidget = Text(
+                  query,
+                  style: TextStyle(color: colorScheme.onSurface, fontSize: 16),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                );
               }
 
+              final leadingIcon = switch (entry.source) {
+                SuggestionSource.history => FluentIcons.history_24_regular,
+                SuggestionSource.library => FluentIcons.music_note_1_24_regular,
+                SuggestionSource.remote => FluentIcons.search_24_regular,
+              };
+
               return ListTile(
-                leading: Icon(FluentIcons.search_24_regular, color: colorScheme.onSurfaceVariant, size: 22),
+                leading: Icon(
+                  leadingIcon,
+                  color: colorScheme.onSurfaceVariant,
+                  size: 22,
+                ),
                 title: titleWidget,
-                trailing: Icon(FluentIcons.arrow_up_left_24_regular, color: colorScheme.onSurfaceVariant, size: 22),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
-                visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
+                trailing: _buildPopulateTrailingButton(query, colorScheme),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                visualDensity: const VisualDensity(vertical: -4),
                 dense: true,
                 onTap: () async {
                   await _submitSearch(query);
@@ -562,45 +1109,72 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   // ─── Home Content (no search results, empty search bar) ───
-  Widget _buildHomeContent(
+  List<Widget> _buildHomeContentSlivers(
     BuildContext context,
     Color primaryColor,
     ColorScheme colorScheme,
   ) {
-    return Column(
-      key: const ValueKey('home-content'),
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // ─── Compact Google-style History Dropdown (only on focus) ───
-        _buildCompactHistory(colorScheme),
+    return [
+      SliverToBoxAdapter(
+        child: Column(
+          key: const ValueKey('home-content-header'),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // ─── Compact Google-style History Dropdown (only on focus) ───
+            _buildCompactHistory(colorScheme),
 
-        // ─── Mood & Genre Chips ───
-        _buildMoodChips(colorScheme),
+            // ─── Mood & Genre Chips ───
+            _buildMoodChips(colorScheme),
+          ],
+        ),
+      ),
+      ..._buildRecommendationSlivers(),
+    ];
+  }
 
-        // ─── Smart Recommendations ───
-        _buildRecommendations(primaryColor),
-      ],
+  Widget _buildPopulateTrailingButton(String query, ColorScheme colorScheme) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _populateQuery(query),
+      child: SizedBox(
+        width: 40,
+        height: 40,
+        child: Center(
+          child: Icon(
+            FluentIcons.arrow_up_left_24_regular,
+            color: colorScheme.onSurfaceVariant,
+            size: 22,
+          ),
+        ),
+      ),
     );
   }
 
   // ─── Compact Search History (Google-style) ───
   Widget _buildCompactHistory(ColorScheme colorScheme) {
-    return ValueListenableBuilder<List>(
-      valueListenable: searchHistoryNotifier,
-      builder: (context, history, _) {
-        if (!_isHistoryVisible || history.isEmpty) {
+    if (!_isHistoryVisible) {
+      return const SizedBox.shrink();
+    }
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([searchHistoryNotifier, _searchBar]),
+      builder: (context, _) {
+        if (_searchBar.text.trim().isNotEmpty) {
           return const SizedBox.shrink();
         }
 
-        // Show max 5 compact items
-        final displayItems = history.take(5).toList();
+        final history = searchHistoryNotifier.value;
+        final displayItems = dedupeSearchHistory(history).take(5).toList();
+        if (displayItems.isEmpty) {
+          return const SizedBox.shrink();
+        }
 
         return AnimatedSize(
           duration: const Duration(milliseconds: 200),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (int i = 0; i < displayItems.length; i++)
+              for (var i = 0; i < displayItems.length; i++)
                 ListTile(
                   leading: Icon(
                     FluentIcons.history_24_regular,
@@ -608,7 +1182,7 @@ class _SearchPageState extends State<SearchPage> {
                     size: 22,
                   ),
                   title: Text(
-                    displayItems[i].toString(),
+                    displayItems[i],
                     style: TextStyle(
                       color: colorScheme.onSurface,
                       fontSize: 16,
@@ -616,33 +1190,33 @@ class _SearchPageState extends State<SearchPage> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  trailing: GestureDetector(
-                    onTap: () {
-                      // Insert text into search bar
-                      _searchBar.text = displayItems[i].toString();
-                      _searchBar.selection = TextSelection.fromPosition(
-                        TextPosition(offset: _searchBar.text.length),
-                      );
-                    },
-                    child: Icon(
-                      FluentIcons.arrow_up_left_24_regular,
-                      color: colorScheme.onSurfaceVariant,
-                      size: 22,
-                    ),
+                  trailing: _buildPopulateTrailingButton(
+                    displayItems[i],
+                    colorScheme,
                   ),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
-                  visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                  visualDensity: const VisualDensity(vertical: -4),
                   dense: true,
                   onTap: () async {
-                    await _submitSearch(displayItems[i].toString());
+                    await _submitSearch(displayItems[i]);
                   },
                   onLongPress: () async {
                     final confirm = await _showConfirmationDialog(context) ?? false;
-                    if (confirm && history.contains(displayItems[i])) {
-                      final updatedHistory = List.from(history)..remove(displayItems[i]);
+                    if (confirm) {
+                      final targetLower = displayItems[i].toLowerCase();
+                      final updatedHistory = dedupeSearchHistory(
+                        history.where(
+                          (e) =>
+                              e?.toString().trim().toLowerCase() != targetLower,
+                        ),
+                      );
                       searchHistoryNotifier.value = updatedHistory;
                       unawaited(
-                        addOrUpdateData<List>('user', 'searchHistory', updatedHistory),
+                        addOrUpdateData<List>(
+                          'user',
+                          'searchHistory',
+                          updatedHistory,
+                        ),
                       );
                     }
                   },
@@ -655,11 +1229,16 @@ class _SearchPageState extends State<SearchPage> {
                     final confirm = await _showConfirmationDialog(context) ?? false;
                     if (confirm) {
                       searchHistoryNotifier.value = [];
-                      unawaited(addOrUpdateData<List>('user', 'searchHistory', []));
+                      unawaited(
+                        addOrUpdateData<List>('user', 'searchHistory', []),
+                      );
                     }
                   },
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
@@ -728,38 +1307,37 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   // ─── Smart Recommendations Section ───
-  Widget _buildRecommendations(Color primaryColor) {
+  List<Widget> _buildRecommendationSlivers() {
     if (_isLoadingRecommendations) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (var i = 0; i < 4; i++) const SongBarSkeleton(),
-        ],
-      );
+      return [
+        SliverList.builder(
+          itemCount: 4,
+          itemBuilder: (_, __) => const SongBarSkeleton(),
+        ),
+      ];
     }
 
     if (_recommendations.isEmpty) {
-      return const SizedBox.shrink();
+      return const [];
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (var index = 0; index < _recommendations.length; index++)
-          SongBar(
-            _recommendations[index],
-            true,
-            key: ValueKey('rec_song_$index'),
-            showMusicDuration: true,
-            backgroundColor: Colors.transparent,
-            borderRadius: BorderRadius.zero,
-            barPadding: const EdgeInsetsDirectional.symmetric(
-              vertical: 8,
-              horizontal: 4,
-            ),
+    return [
+      SliverList.builder(
+        itemCount: _recommendations.length,
+        itemBuilder: (context, index) => SongBar(
+          _recommendations[index],
+          true,
+          key: ValueKey('rec_song_$index'),
+          showMusicDuration: true,
+          backgroundColor: Colors.transparent,
+          borderRadius: BorderRadius.zero,
+          barPadding: const EdgeInsetsDirectional.symmetric(
+            vertical: 8,
+            horizontal: 4,
           ),
-      ],
-    );
+        ),
+      ),
+    ];
   }
 
   Widget _buildSearchPlaylistItem(
@@ -778,80 +1356,89 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
-  Widget _buildSearchResults(BuildContext context, Color primaryColor) {
-    final widgets = <Widget>[];
+  List<Widget> _buildSearchResultSlivers(
+    BuildContext context,
+    Color primaryColor,
+  ) {
+    final slivers = <Widget>[];
     final playlistsCount = _playlistsSearchResult.length > maxSongsInList
         ? maxSongsInList
         : _playlistsSearchResult.length;
-    var nextPlaylistIndex = 0;
 
     // Artists section
-    if (_artistsSearchResult.isNotEmpty && (_activeFilter == 'All' || _activeFilter == 'Artists')) {
-      widgets.add(
-        SectionTitle(
-          context.l10n!.artists,
-          primaryColor,
-          icon: FluentIcons.person_24_filled,
+    if (_artistsSearchResult.isNotEmpty &&
+        (_activeFilter == 'All' || _activeFilter == 'Artists')) {
+      final artists = _artistsSearchResult.take(3).toList();
+      slivers.add(
+        SliverToBoxAdapter(
+          child: SectionTitle(
+            context.l10n!.artists,
+            primaryColor,
+            icon: FluentIcons.person_24_filled,
+          ),
         ),
       );
+      slivers.add(
+        SliverList.builder(
+          itemCount: artists.length,
+          itemBuilder: (context, index) {
+            final artist = Map<String, dynamic>.from(artists[index]);
+            final artistId =
+                artist['ytid']?.toString() ?? artist['title']?.toString() ?? '';
+            if (artistId.isEmpty) return const SizedBox.shrink();
 
-      final artists = _artistsSearchResult.take(3).toList();
-      for (var index = 0; index < artists.length; index++) {
-        final artist = Map<String, dynamic>.from(artists[index]);
-        final artistId =
-            artist['ytid']?.toString() ?? artist['title']?.toString() ?? '';
-        if (artistId.isEmpty) continue;
-
-        final borderRadius = getItemBorderRadius(index, artists.length);
-        widgets.add(
-          ArtistBar(
-            key: listItemKey('search_artist', index, artist),
-            artist: artist,
-            borderRadius: borderRadius,
-            onTap: () {
-              context.push(
-                '${NavigationManager.searchPath}/artist/${Uri.encodeComponent(artistId)}',
-                extra: artist,
-              );
-            },
-          ),
-        );
-      }
+            final borderRadius = getItemBorderRadius(index, artists.length);
+            return ArtistBar(
+              key: listItemKey('search_artist', index, artist),
+              artist: artist,
+              borderRadius: borderRadius,
+              onTap: () {
+                context.push(
+                  '${NavigationManager.searchPath}/artist/${Uri.encodeComponent(artistId)}',
+                  extra: artist,
+                );
+              },
+            );
+          },
+        ),
+      );
     }
 
-    // Songs section
-    if (_songsSearchResult.isNotEmpty && (_activeFilter == 'All' || _activeFilter == 'Songs')) {
-      widgets.add(
-        SectionTitle(
-          context.l10n!.songs,
-          primaryColor,
-          icon: FluentIcons.music_note_1_24_filled,
+    // Songs section (lazily built via SliverList.builder without resetting item state on pagination)
+    if (_songsSearchResult.isNotEmpty &&
+        (_activeFilter == 'All' || _activeFilter == 'Songs')) {
+      slivers.add(
+        SliverToBoxAdapter(
+          child: SectionTitle(
+            context.l10n!.songs,
+            primaryColor,
+            icon: FluentIcons.music_note_1_24_filled,
+          ),
         ),
       );
 
-      final songsCount = _songsSearchResult.length;
-      final interleavedItems = buildInterleavedSongPlaylistOrder(
-        songCount: songsCount,
-        playlistCount: _activeFilter == 'All' ? playlistsCount : 0,
-      );
-
-      for (final item in interleavedItems) {
-        if (item.isPlaylist) {
-          final playlist = _playlistsSearchResult[item.index];
-          if (item.index >= nextPlaylistIndex) {
-            nextPlaylistIndex = item.index + 1;
-          }
-          widgets.add(
-            _buildSearchPlaylistItem(
-              playlist,
-              key: listItemKey('search_song_playlist', item.index, playlist),
-              borderRadius: BorderRadius.zero,
-            ),
-          );
-        } else {
-          final song = _songsSearchResult[item.index];
-          widgets.add(
-            SongBar(
+      final interleavedItems = _cachedInterleavedItems;
+      slivers.add(
+        SliverList.builder(
+          itemCount: interleavedItems.length,
+          itemBuilder: (context, idx) {
+            final item = interleavedItems[idx];
+            if (item.isPlaylist) {
+              if (item.index >= _playlistsSearchResult.length) {
+                return const SizedBox.shrink();
+              }
+              final playlist = _playlistsSearchResult[item.index];
+              return _buildSearchPlaylistItem(
+                playlist,
+                key: listItemKey('search_song_playlist', item.index, playlist),
+                borderRadius: BorderRadius.zero,
+              );
+            }
+            if (item.index >= _songsSearchResult.length) {
+              return const SizedBox.shrink();
+            }
+            final song = _songsSearchResult[item.index];
+            return SongBar(
               song,
               true,
               key: listItemKey('search_song', item.index, song),
@@ -862,103 +1449,116 @@ class _SearchPageState extends State<SearchPage> {
                 vertical: 8,
                 horizontal: 4,
               ),
-            ),
-          );
-        }
-      }
-      
-      if ((_activeFilter == 'Songs' || _activeFilter == 'All') && _isLoadingMoreSongs) {
-        widgets.add(
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 20),
-            child: Center(
-              child: SizedBox(
-                height: 30,
-                width: 30,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.5,
-                  color: primaryColor,
-                ),
-              ),
-            ),
-          ),
-        );
-      }
-    }
-
-    // Albums section
-    if (_albumsSearchResult.isNotEmpty && (_activeFilter == 'All' || _activeFilter == 'Albums')) {
-      widgets.add(
-        SectionTitle(
-          context.l10n!.albums,
-          primaryColor,
-          icon: FluentIcons.album_24_filled,
+            );
+          },
         ),
       );
 
+      slivers.add(
+        SliverToBoxAdapter(
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _loadingMoreSongsNotifier,
+            builder: (_, isLoadingMore, __) {
+              if (!isLoadingMore) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: Center(
+                  child: SizedBox(
+                    height: 30,
+                    width: 30,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.5,
+                      color: primaryColor,
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+    }
+
+    // Albums section
+    if (_albumsSearchResult.isNotEmpty &&
+        (_activeFilter == 'All' || _activeFilter == 'Albums')) {
       final albumsCount = _albumsSearchResult.length > maxSongsInList
           ? maxSongsInList
           : _albumsSearchResult.length;
-
-      for (var index = 0; index < albumsCount; index++) {
-        final playlist = _albumsSearchResult[index];
-        final borderRadius = getItemBorderRadius(index, albumsCount);
-
-        widgets.add(
-          PlaylistBar(
-            key: listItemKey('search_album', index, playlist),
-            playlist['title'],
-            playlistId: playlist['ytid'],
-            playlistArtwork: playlist['image'],
-            cubeIcon: FluentIcons.cd_16_filled,
-            isAlbum: true,
-            borderRadius: borderRadius,
+      slivers.add(
+        SliverToBoxAdapter(
+          child: SectionTitle(
+            context.l10n!.albums,
+            primaryColor,
+            icon: FluentIcons.album_24_filled,
           ),
-        );
-      }
+        ),
+      );
+      slivers.add(
+        SliverList.builder(
+          itemCount: albumsCount,
+          itemBuilder: (context, index) {
+            final playlist = _albumsSearchResult[index];
+            final borderRadius = getItemBorderRadius(index, albumsCount);
+
+            return PlaylistBar(
+              key: listItemKey('search_album', index, playlist),
+              playlist['title'],
+              playlistId: playlist['ytid'],
+              playlistArtwork: playlist['image'],
+              cubeIcon: FluentIcons.cd_16_filled,
+              isAlbum: true,
+              borderRadius: borderRadius,
+            );
+          },
+        ),
+      );
     }
 
     // Playlists section
-    if (_playlistsSearchResult.isNotEmpty && (_activeFilter == 'All' || _activeFilter == 'Playlists')) {
-      final playlistStartIndex = _activeFilter == 'All' ? nextPlaylistIndex : 0;
+    if (_playlistsSearchResult.isNotEmpty &&
+        (_activeFilter == 'All' || _activeFilter == 'Playlists')) {
+      final playlistStartIndex =
+          _activeFilter == 'All' ? _cachedNextPlaylistIndex : 0;
       final remainingPlaylistsCount = playlistsCount - playlistStartIndex;
       if (remainingPlaylistsCount > 0) {
-        widgets.add(
-          SectionTitle(
-            context.l10n!.playlists,
-            primaryColor,
-            icon: FluentIcons.text_bullet_list_24_filled,
+        slivers.add(
+          SliverToBoxAdapter(
+            child: SectionTitle(
+              context.l10n!.playlists,
+              primaryColor,
+              icon: FluentIcons.text_bullet_list_24_filled,
+            ),
           ),
         );
+        slivers.add(
+          SliverList.builder(
+            itemCount: remainingPlaylistsCount,
+            itemBuilder: (context, offset) {
+              final index = playlistStartIndex + offset;
+              final playlist = _playlistsSearchResult[index];
+              final isLast = index == playlistsCount - 1;
+              final borderRadius = getItemBorderRadius(
+                offset,
+                remainingPlaylistsCount,
+              );
 
-        for (var index = playlistStartIndex; index < playlistsCount; index++) {
-          final playlist = _playlistsSearchResult[index];
-          final isLast = index == playlistsCount - 1;
-          final borderRadius = getItemBorderRadius(
-            index - playlistStartIndex,
-            remainingPlaylistsCount,
-          );
-
-          widgets.add(
-            Padding(
-              padding: isLast ? commonListViewBottomPadding : EdgeInsets.zero,
-              child: _buildSearchPlaylistItem(
-                playlist,
-                key: listItemKey('search_playlist', index, playlist),
-                borderRadius: borderRadius,
-              ),
-            ),
-          );
-        }
+              return Padding(
+                padding:
+                    isLast ? commonListViewBottomPadding : EdgeInsets.zero,
+                child: _buildSearchPlaylistItem(
+                  playlist,
+                  key: listItemKey('search_playlist', index, playlist),
+                  borderRadius: borderRadius,
+                ),
+              );
+            },
+          ),
+        );
       }
     }
 
-    return Column(
-      key: ValueKey(
-        'results-${_songsSearchResult.length}-${_artistsSearchResult.length}-${_albumsSearchResult.length}-${_playlistsSearchResult.length}',
-      ),
-      children: widgets,
-    );
+    return slivers;
   }
 
   Future<bool?> _showConfirmationDialog(BuildContext context) {

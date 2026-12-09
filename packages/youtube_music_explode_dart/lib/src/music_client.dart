@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 typedef _JsonMap = Map<String, dynamic>;
@@ -168,6 +170,70 @@ class MusicClient {
     r'^[\d.,]+\s?[KMB]?\s+plays$',
     caseSensitive: false,
   );
+
+  /// Fetches music-scoped search suggestions from YouTube Music (`WEB_REMIX`,
+  /// India locale) without retries, returning an empty list on error/timeout.
+  Future<List<String>> getSearchSuggestions(String query) async {
+    final normalizedQuery = query.trim();
+    if (normalizedQuery.isEmpty) return const [];
+
+    try {
+      const suggestionsContext = {
+        'client': {
+          'clientName': 'WEB_REMIX',
+          'clientVersion': '1.20240101.01.00',
+          'gl': 'IN',
+          'hl': 'en',
+        },
+      };
+
+      final response = await _httpClient
+          .post(
+            Uri.parse(
+              'https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false',
+            ),
+            headers: const {
+              'Content-Type': 'application/json',
+              'Origin': 'https://music.youtube.com',
+              'Referer': 'https://music.youtube.com/',
+            },
+            body: jsonEncode({
+              'context': suggestionsContext,
+              'input': normalizedQuery,
+            }),
+          )
+          .timeout(const Duration(milliseconds: 2500));
+
+      if (response.statusCode != 200 || response.body.isEmpty) {
+        return const [];
+      }
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map) return const [];
+      return parseSearchSuggestionsResponse(decoded.cast<String, dynamic>());
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Parses `searchSuggestionRenderer` `runs` from a YouTube Music
+  /// `music/get_search_suggestions` payload (exposed for unit testing).
+  static List<String> parseSearchSuggestionsResponse(
+    Map<String, dynamic> root,
+  ) {
+    final results = <String>[];
+    final seen = <String>{};
+
+    for (final renderer in _findRenderers(root, 'searchSuggestionRenderer')) {
+      final text = _runsText(renderer.getMap('suggestion'))?.trim();
+      if (text == null || text.isEmpty) continue;
+      if (seen.add(text.toLowerCase())) {
+        results.add(text);
+      }
+    }
+
+    return results;
+  }
 
   /// Searches YouTube Music for canonical artist entries matching [query].
   Future<List<MusicArtist>> searchArtists(String query) async {
@@ -428,6 +494,115 @@ class MusicClient {
     return null;
   }
 
+  /// Fetches YouTube Music's `RDAMVM<videoId>` Radio ("Up Next") tracks.
+  ///
+  /// Returns clean audio/music track metadata from `WEB_REMIX` `next` without
+  /// normal YouTube non-music watch-page noise, excluding [videoId] itself.
+  Future<List<Video>> getRelatedRadio(
+    String videoId, {
+    int limit = 25,
+  }) async {
+    final normalizedId = videoId.trim();
+    if (normalizedId.isEmpty || limit <= 0) return const [];
+
+    final root = await _httpClient.sendPost('next', {
+      'context': _remixContext,
+      'videoId': normalizedId,
+      'playlistId': 'RDAMVM$normalizedId',
+    });
+
+    return parseRelatedRadioResponse(
+      root,
+      seedVideoId: normalizedId,
+      limit: limit,
+    );
+  }
+
+  /// Parses `playlistPanelVideoRenderer` entries from a YouTube Music `next`
+  /// payload into [Video] objects (exposed for unit testing).
+  List<Video> parseRelatedRadioResponse(
+    Map<String, dynamic> root, {
+    required String seedVideoId,
+    int limit = 25,
+  }) {
+    final tracks = <Video>[];
+    final seen = <String>{seedVideoId.trim()};
+
+    for (final item in _findRenderers(root, 'playlistPanelVideoRenderer')) {
+      final rawTrackId = item.getValue<String>('videoId')?.trim();
+      if (rawTrackId == null || rawTrackId.isEmpty) continue;
+      final VideoId trackId;
+      try {
+        trackId = VideoId(rawTrackId);
+      } on ArgumentError {
+        continue;
+      }
+      if (!seen.add(trackId.value)) continue;
+
+      final title = _runsText(item.getMap('title'))?.trim();
+      if (title == null || title.isEmpty) continue;
+
+      final byline =
+          item.getMap('longBylineText') ?? item.getMap('shortBylineText');
+      final (artist, channelId) = _extractBylineArtist(byline);
+      final duration = _parseDuration(_runsText(item.getMap('lengthText')));
+
+      tracks.add(
+        Video(
+          trackId,
+          title,
+          artist,
+          ChannelId.fromString(channelId ?? _unknownChannelId),
+          null,
+          null,
+          null,
+          '',
+          duration,
+          ThumbnailSet(trackId.value),
+          null,
+          const Engagement(0, null, null),
+          false,
+        ),
+      );
+
+      if (tracks.length >= limit) break;
+    }
+
+    return tracks;
+  }
+
+  (String, String?) _extractBylineArtist(_JsonMap? byline) {
+    final runs = byline?.getList('runs')?.whereType<Map>();
+    if (runs == null) return ('', null);
+
+    final artistBuf = StringBuffer();
+    String? channelId;
+    for (final rawRun in runs) {
+      final run = rawRun.cast<String, dynamic>();
+      final text = run.getValue<String>('text') ?? '';
+      if (text.contains('•')) {
+        final beforeBullet = text.split('•').first;
+        artistBuf.write(beforeBullet);
+        break;
+      }
+      artistBuf.write(text);
+
+      channelId ??= _channelIdFromRun(run);
+    }
+
+    final artist = artistBuf.toString().trim();
+    return (artist, channelId);
+  }
+
+  String? _channelIdFromRun(_JsonMap run) {
+    final browseId = run
+        .getMap('navigationEndpoint')
+        ?.getMap('browseEndpoint')
+        ?.getValue<String>('browseId');
+    if (browseId != null && browseId.startsWith('UC')) return browseId;
+    return null;
+  }
+
   Future<_JsonMap> _browse(String browseId, {String? params}) {
     return _httpClient.sendPost('browse', {
       'context': _remixContext,
@@ -661,7 +836,7 @@ class MusicClient {
     );
   }
 
-  String? _runsText(_JsonMap? node) {
+  static String? _runsText(_JsonMap? node) {
     final runs = node?.getList('runs')?.whereType<Map>().parseRuns();
     return (runs == null || runs.isEmpty) ? null : runs;
   }
@@ -708,14 +883,17 @@ class MusicClient {
     return Duration(seconds: seconds);
   }
 
-  _JsonMap? _firstRenderer(dynamic node, String rendererKey) {
+  static _JsonMap? _firstRenderer(dynamic node, String rendererKey) {
     for (final renderer in _findRenderers(node, rendererKey)) {
       return renderer;
     }
     return null;
   }
 
-  Iterable<_JsonMap> _findRenderers(dynamic node, String rendererKey) sync* {
+  static Iterable<_JsonMap> _findRenderers(
+    dynamic node,
+    String rendererKey,
+  ) sync* {
     if (node is Map) {
       final match = node[rendererKey];
       if (match is Map) yield match.cast<String, dynamic>();

@@ -31,6 +31,7 @@ import 'package:musify/services/artist_service.dart';
 import 'package:musify/services/data_manager.dart';
 import 'package:musify/services/playlist_download_service.dart';
 import 'package:musify/services/proxy_manager.dart';
+import 'package:musify/services/recommendation_engine.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/app_utils.dart';
 import 'package:musify/utilities/flutter_toast.dart';
@@ -962,8 +963,7 @@ Future<List> getPlaylists({
   }
 
   if (playlistsNum != null && query == null) {
-    final suggestedPlaylists = List<Map>.from(playlists)..shuffle();
-    return suggestedPlaylists.take(playlistsNum).toList();
+    return getPersonalCuratedMixPlaylists(limit: playlistsNum);
   }
 
   if (type != 'all') {
@@ -975,6 +975,103 @@ Future<List> getPlaylists({
   }
 
   return playlists;
+}
+
+List<Map> _personalMixesCache = [];
+DateTime? _personalMixesCacheTime;
+
+/// Builds Home "Your top mixes" strictly from Hindi, Punjabi, Haryanvi,
+/// Sad, Motivational, and Slowed & Reverb playlists (zero English/Bhojpuri).
+Future<List<Map>> getPersonalCuratedMixPlaylists({int limit = 8}) async {
+  if (_personalMixesCache.isNotEmpty &&
+      _personalMixesCacheTime != null &&
+      DateTime.now().difference(_personalMixesCacheTime!).inMinutes < 30) {
+    final cachedCopy = List<Map>.from(_personalMixesCache)..shuffle();
+    return cachedCopy.take(limit).toList();
+  }
+
+  final curatedIndian = playlistsDB
+      .where(
+        (p) =>
+            p['image']?.toString().isNotEmpty == true &&
+            RecommendationEngine.isPreferredPersonalTaste(p),
+      )
+      .map(Map<String, dynamic>.from)
+      .toList();
+
+  const mixQueries = [
+    'haryanvi hit songs playlist',
+    'hindi motivational songs playlist',
+    'hindi sad songs playlist',
+    'hindi slowed and reverb songs playlist',
+  ];
+
+  final liveBuckets = await Future.wait(
+    mixQueries.map((q) async {
+      try {
+        final searchResults = await ytClient.search
+            .searchContent(q, filter: TypeFilters.playlist)
+            .timeout(const Duration(seconds: 6));
+        final bucket = <Map<String, dynamic>>[];
+        for (final item in searchResults) {
+          if (item is SearchPlaylist) {
+            final thumb = item.thumbnails.isNotEmpty
+                ? item.thumbnails.first.url.toString()
+                : '';
+            if (thumb.isEmpty) continue;
+            final entry = <String, dynamic>{
+              'ytid': item.id.toString(),
+              'title': item.title,
+              'image': thumb,
+              'source': 'youtube',
+              'list': [],
+            };
+            if (RecommendationEngine.isPreferredPersonalTaste(entry)) {
+              bucket.add(entry);
+              if (bucket.length >= 3) break;
+            }
+          }
+        }
+        return bucket;
+      } catch (_) {
+        return <Map<String, dynamic>>[];
+      }
+    }),
+  );
+
+  final combined = <Map>[];
+  final seenIds = <String>{};
+
+  // Interleave live requested-genre mixes first, then curated Indian DB mixes.
+  for (var i = 0; i < 3; i++) {
+    for (final bucket in liveBuckets) {
+      if (i < bucket.length) {
+        final item = bucket[i];
+        final id = item['ytid']?.toString() ?? '';
+        if (id.isNotEmpty && seenIds.add(id)) {
+          combined.add(item);
+        }
+      }
+    }
+  }
+
+  curatedIndian.shuffle();
+  for (final item in curatedIndian) {
+    final id = item['ytid']?.toString() ?? '';
+    if (id.isNotEmpty && seenIds.add(id)) {
+      combined.add(item);
+    }
+  }
+
+  if (combined.isNotEmpty) {
+    _personalMixesCache = combined;
+    _personalMixesCacheTime = DateTime.now();
+  }
+  logger.log(
+    '[RECO_MIXES] picked=${combined.take(limit).length} '
+    'titles=[${combined.take(limit).map((p) => p['title']).join(' | ')}]',
+  );
+  return combined.take(limit).toList();
 }
 
 Future<List<Map<String, dynamic>>> searchArtists(

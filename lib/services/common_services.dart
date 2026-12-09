@@ -36,7 +36,10 @@ import 'package:musify/services/io_service.dart';
 import 'package:musify/services/lyrics_manager.dart';
 import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/proxy_manager.dart';
+import 'package:musify/services/recommendation_engine.dart';
+import 'package:musify/services/search_recommendation_service.dart';
 import 'package:musify/services/settings_manager.dart';
+import 'package:musify/services/taste_profile_service.dart';
 import 'package:musify/utilities/app_utils.dart';
 import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/utilities/formatter.dart';
@@ -100,6 +103,7 @@ void reloadSongLibraryStateFromStorage() {
   userRecentlyPlayed.value = List.from(
     userBox.get('recentlyPlayedSongs', defaultValue: []),
   );
+  tasteProfileService.reloadFromStorage();
 }
 
 // Timeouts and durations used across manifest fetching and cache validation.
@@ -267,13 +271,117 @@ Future<List>? _recommendedSongsInFlight;
 List _recommendedSongsCache = [];
 DateTime? _recommendedSongsCacheTime;
 bool? _recommendedCacheExternal;
+Set<String> _lastRecommendedSeedIds = {};
+
+Future<List>? _quickPicksInFlight;
+List _quickPicksCache = [];
+DateTime? _quickPicksCacheTime;
+
+bool _hasFreshRecommendationCache(List cache, DateTime? cachedAt) {
+  if (cache.isEmpty || cachedAt == null) return false;
+  if (DateTime.now().difference(cachedAt).inMinutes >= 15) return false;
+  final lastNegative = tasteProfileService.lastNegativeUpdateAt;
+  if (lastNegative != null && lastNegative.isAfter(cachedAt)) {
+    return false;
+  }
+  return true;
+}
+
+({Set<String> likedYtIds, Set<String> likedArtistKeys, Set<String> keywords})
+_recommendationSignals() {
+  final likedYtIds = _songIds(userLikedSongsList.value);
+  final likedArtistKeys = RecommendationEngine.extractLikedArtistKeys(
+    userLikedSongsList.value,
+  );
+  final keywords = <String>{
+    for (final entry in getSortedSearchTerms().take(6))
+      entry.key.trim().toLowerCase(),
+    for (final tag in getTimeBasedMoodTags().take(3)) tag.trim().toLowerCase(),
+  }..removeWhere((k) => k.isEmpty);
+  return (
+    likedYtIds: likedYtIds,
+    likedArtistKeys: likedArtistKeys,
+    keywords: keywords,
+  );
+}
+
+String _summarizeTracks(List<Map<String, dynamic>> tracks, {int count = 3}) {
+  return tracks
+      .take(count)
+      .map((s) => '${s['title']} (${s['artist']})')
+      .join(' | ');
+}
+
+Future<({List<Map<String, dynamic>> candidates, bool usedRadio})>
+_fetchRelatedRadioOrFallback(String songYtId, {int limit = 28}) async {
+  final normalizedId = songYtId.trim();
+  if (normalizedId.isEmpty) {
+    return (candidates: <Map<String, dynamic>>[], usedRadio: false);
+  }
+
+  final candidates = <Map<String, dynamic>>[];
+  final seenIds = <String>{};
+  final sw = Stopwatch()..start();
+  var usedRadio = false;
+
+  try {
+    final radioVideos = await ytMusicClient.music
+        .getRelatedRadio(normalizedId, limit: limit)
+        .timeout(const Duration(seconds: 7));
+    for (final video in radioVideos) {
+      final layout = returnSongLayout(0, video);
+      final id = layout['ytid']?.toString() ?? '';
+      if (id.isEmpty || id == normalizedId || !seenIds.add(id)) continue;
+      if (!RecommendationEngine.isCleanMusicCandidate(layout)) continue;
+      candidates.add(layout);
+    }
+    usedRadio = candidates.isNotEmpty;
+    logger.log(
+      '[RECO_RADIO] seed=$normalizedId raw=${radioVideos.length} '
+      'clean=${candidates.length} ms=${sw.elapsedMilliseconds}',
+    );
+  } catch (e) {
+    logger.log(
+      '[RECO_RADIO] seed=$normalizedId radio_error=$e ms=${sw.elapsedMilliseconds}',
+    );
+  }
+
+  if (candidates.length < 5) {
+    try {
+      final song = await ytClient.videos
+          .get(normalizedId)
+          .timeout(const Duration(seconds: 7));
+      final relatedVideos =
+          await ytClient.videos
+              .getRelatedVideos(song)
+              .timeout(const Duration(seconds: 7)) ??
+          [];
+      for (final video in relatedVideos) {
+        final layout = returnSongLayout(0, video);
+        final id = layout['ytid']?.toString() ?? '';
+        if (id.isEmpty || id == normalizedId || !seenIds.add(id)) continue;
+        if (!RecommendationEngine.isCleanMusicCandidate(layout)) continue;
+        candidates.add(layout);
+      }
+      logger.log(
+        '[RECO_RADIO] seed=$normalizedId fallback_watchpage '
+        'raw=${relatedVideos.length} combined=${candidates.length}',
+      );
+    } catch (e) {
+      logger.log('[RECO_RADIO] seed=$normalizedId fallback_error=$e');
+    }
+  }
+
+  return (candidates: candidates, usedRadio: usedRadio);
+}
 
 Future<List> getRecommendedSongs() async {
   final isExternal = externalRecommendations.value;
-  if (_recommendedSongsCache.isNotEmpty &&
-      _recommendedCacheExternal == isExternal &&
-      _recommendedSongsCacheTime != null &&
-      DateTime.now().difference(_recommendedSongsCacheTime!).inMinutes < 15) {
+  if (_recommendedCacheExternal == isExternal &&
+      _hasFreshRecommendationCache(
+        _recommendedSongsCache,
+        _recommendedSongsCacheTime,
+      )) {
     return _recommendedSongsCache;
   }
   if (_recommendedSongsInFlight != null) {
@@ -299,11 +407,15 @@ Future<List> getRecommendedSongs() async {
 
 Future<List> _fetchRecommendedSongs(bool isExternal) async {
   try {
-    if (isExternal && userRecentlyPlayed.value.isNotEmpty) {
-      return await _getRecommendationsFromRecentlyPlayed();
-    } else {
-      return await _getRecommendationsFromMixedSources();
+    if (isExternal &&
+        (userRecentlyPlayed.value.isNotEmpty ||
+            userLikedSongsList.value.isNotEmpty)) {
+      final personalized = await _getRecommendationsFromRecentlyPlayed();
+      if (personalized.isNotEmpty) {
+        return personalized;
+      }
     }
+    return await _getRecommendationsFromMixedSources();
   } catch (e, stackTrace) {
     logger.log(
       'Error in getRecommendedSongs',
@@ -315,58 +427,122 @@ Future<List> _fetchRecommendedSongs(bool isExternal) async {
 }
 
 Future<List> _getRecommendationsFromRecentlyPlayed() async {
-  final recent = (List.from(
-    userRecentlyPlayed.value,
-  )..shuffle()).take(3).toList();
+  final seeds = RecommendationEngine.selectSeeds(
+    recentlyPlayed: userRecentlyPlayed.value.whereType<Map>().toList(),
+    likedSongs: userLikedSongsList.value.whereType<Map>().toList(),
+    taste: tasteProfileService,
+    preferYtIds: tasteProfileService.topPositiveYtIds().toSet(),
+  );
+  if (seeds.isEmpty) {
+    _lastRecommendedSeedIds = {};
+    return [];
+  }
+  _lastRecommendedSeedIds = seeds
+      .map((s) => s['ytid']?.toString().trim() ?? '')
+      .where((id) => id.isNotEmpty)
+      .toSet();
 
-  return _getRecommendationsFromSeedSongs(recent);
+  final extraCandidates = <Map<String, dynamic>>[];
+  final topArtist = tasteProfileService.topAffinityArtists(limit: 1);
+  final channelId =
+      topArtist.isNotEmpty &&
+          RecommendationEngine.isPreferredPersonalTaste(topArtist.first)
+      ? (topArtist.first['channelId']?.toString() ?? '')
+      : '';
+  if (channelId.startsWith('UC')) {
+    try {
+      final profile = await ytMusicClient.music
+          .getArtistProfile(channelId)
+          .timeout(const Duration(seconds: 5));
+      for (final topSong in profile.topSongs.take(5)) {
+        final layout = returnSongLayout(0, topSong.video);
+        layout['_recoSourceWeight'] = 3.0;
+        extraCandidates.add(layout);
+      }
+    } catch (_) {
+      // Keep Home fast when artist lookup times out or fails.
+    }
+  }
+
+  final ranked = await _getRecommendationsFromSeedSongs(
+    seeds,
+    extraCandidates: extraCandidates,
+  );
+  logger.log(
+    '[RECO_HOME] recommended seeds=${seeds.map((s) => s['ytid']).toList()} '
+    'picked=${ranked.length} top=[${_summarizeTracks(ranked)}]',
+  );
+  return ranked;
 }
 
-/// Expands seed songs into related videos and ranks them for home and playlist recommendations.
-Future<List> _getRecommendationsFromSeedSongs(List seedSongs) async {
+/// Expands seed songs into related audio tracks and ranks them with diversity.
+Future<List<Map<String, dynamic>>> _getRecommendationsFromSeedSongs(
+  List seedSongs, {
+  Set<String> excludeYtIds = const {},
+  List<Map<String, dynamic>> extraCandidates = const [],
+  int limit = 15,
+}) async {
   final seeds = seedSongs
       .whereType<Map>()
       .where((song) => (song['ytid']?.toString() ?? '').isNotEmpty)
       .toList();
-  if (seeds.isEmpty) return [];
+  if (seeds.isEmpty && extraCandidates.isEmpty) return [];
 
-  final scores = <String, double>{};
-  final songMap = <String, Map>{};
+  final poolById = <String, Map<String, dynamic>>{};
+  final seedIds = <String>{
+    for (final seed in seeds) seed['ytid'].toString().trim(),
+  };
 
   final futures = seeds.asMap().entries.map((entry) async {
     final seedIndex = entry.key;
     final songData = entry.value;
-    try {
-      final song = await ytClient.videos
-          .get(songData['ytid'])
-          .timeout(const Duration(seconds: 6));
-      final related =
-          await ytClient.videos
-              .getRelatedVideos(song)
-              .timeout(const Duration(seconds: 6)) ??
-          [];
-      for (var i = 0; i < related.length && i < 8; i++) {
-        final s = returnSongLayout(0, related[i]);
-        final id = s['ytid'];
-        final positionWeight = 1.0 - (i / 8);
-        final recencyWeight = 1.0 - (seedIndex / seeds.length);
-        scores[id] = (scores[id] ?? 0) + positionWeight * recencyWeight;
-        songMap[id] = s;
+    final seedYtid = songData['ytid'].toString().trim();
+    final fetched = await _fetchRelatedRadioOrFallback(seedYtid, limit: 18);
+    final recencyWeight = 1.0 - (seedIndex / max(1, seeds.length));
+    for (var i = 0; i < fetched.candidates.length; i++) {
+      final candidate = fetched.candidates[i];
+      final id = candidate['ytid']?.toString() ?? '';
+      if (id.isEmpty) continue;
+      final positionWeight = 1.0 - (i / max(1, fetched.candidates.length));
+      final boost = 4.0 * positionWeight * (0.4 + 0.6 * recencyWeight);
+      final existing = poolById[id];
+      if (existing != null) {
+        existing['_recoSourceWeight'] =
+            ((existing['_recoSourceWeight'] as num?)?.toDouble() ?? 0.0) +
+            boost;
+      } else {
+        poolById[id] = Map<String, dynamic>.from(candidate)
+          ..['_recoSourceWeight'] = boost;
       }
-    } catch (e, st) {
-      logger.log(
-        'related videos error for ${songData['ytid']}',
-        error: e,
-        stackTrace: st,
-      );
     }
   }).toList();
 
   await Future.wait(futures);
 
-  final sorted = scores.entries.toList()
-    ..sort((a, b) => b.value.compareTo(a.value));
-  return sorted.take(15).map((e) => songMap[e.key]!).toList();
+  for (final extra in extraCandidates) {
+    final id = extra['ytid']?.toString() ?? '';
+    if (id.isEmpty) continue;
+    final existing = poolById[id];
+    final extraBoost = (extra['_recoSourceWeight'] as num?)?.toDouble() ?? 1.5;
+    if (existing != null) {
+      existing['_recoSourceWeight'] =
+          ((existing['_recoSourceWeight'] as num?)?.toDouble() ?? 0.0) +
+          extraBoost;
+    } else {
+      poolById[id] = Map<String, dynamic>.from(extra);
+    }
+  }
+
+  final signals = _recommendationSignals();
+  return RecommendationEngine.rankCandidates(
+    candidates: poolById.values.toList(),
+    taste: tasteProfileService,
+    excludeYtIds: {...excludeYtIds, ...seedIds},
+    likedYtIds: signals.likedYtIds,
+    likedArtistKeys: signals.likedArtistKeys,
+    preferredKeywords: signals.keywords,
+    limit: limit,
+  );
 }
 
 /// Number of playlist tracks used to seed recommendations while keeping network cost bounded.
@@ -436,25 +612,66 @@ List<Map> _sampleSeedSongs(List songs, int count) {
 }
 
 Future<List> _getRecommendationsFromMixedSources() async {
-  final playlistSongs = [
-    ...userLikedSongsList.value,
-    ...userRecentlyPlayed.value,
+  final playlistSongs = <Map>[
+    ...userLikedSongsList.value
+        .whereType<Map>()
+        .where(RecommendationEngine.isPreferredPersonalTaste),
+    ...userRecentlyPlayed.value
+        .whereType<Map>()
+        .where(RecommendationEngine.isPreferredPersonalTaste),
   ];
 
   if (globalSongs.isEmpty) {
-    const playlistId = 'PLgzTt0k8mXzEk586ze4BjvDXR7c-TUSnx';
+    // Curated Bollywood / Hindi hits playlist instead of Top 50 Global.
+    const playlistId = 'PLcRN7uK9CFpOKBhg_KjRVIFjYNvnMMdRC';
     globalSongs = await getSongsFromPlaylist(playlistId);
   }
-  playlistSongs.addAll(globalSongs.take(10));
+  playlistSongs.addAll(
+    globalSongs
+        .whereType<Map>()
+        .where(RecommendationEngine.isPreferredPersonalTaste)
+        .take(15),
+  );
 
   if (userCustomPlaylists.value.isNotEmpty) {
     for (final userPlaylist in userCustomPlaylists.value) {
-      final _list = List.from(userPlaylist['list'] as List)..shuffle();
+      final rawList = userPlaylist['list'];
+      if (rawList is! List) continue;
+      final _list = rawList
+          .whereType<Map>()
+          .where(RecommendationEngine.isPreferredPersonalTaste)
+          .toList()
+        ..shuffle();
       playlistSongs.addAll(_list.take(5));
     }
   }
 
-  return _deduplicateAndShuffle(playlistSongs);
+  if (playlistSongs.length < 6) {
+    try {
+      final fallbackResults = await ytClient.search
+          .search('hindi punjabi haryanvi sad slowed reverb hits')
+          .timeout(const Duration(seconds: 6));
+      for (final video in fallbackResults.take(15)) {
+        final song = returnSongLayout(0, video);
+        if (RecommendationEngine.isPreferredPersonalTaste(song)) {
+          playlistSongs.add(song);
+        }
+      }
+    } catch (_) {}
+  }
+
+  playlistSongs.shuffle();
+  final signals = _recommendationSignals();
+  final ranked = RecommendationEngine.rankCandidates(
+    candidates: playlistSongs,
+    taste: tasteProfileService,
+    likedYtIds: signals.likedYtIds,
+    likedArtistKeys: signals.likedArtistKeys,
+    preferredKeywords: signals.keywords,
+    fromRadio: false,
+    limit: 15,
+  );
+  return ranked.isNotEmpty ? ranked : _deduplicateAndShuffle(playlistSongs);
 }
 
 List _deduplicateAndShuffle(List playlistSongs) {
@@ -512,7 +729,15 @@ Future<void> updateSongLikeStatus(
     if (_likedSongIdsAreEqual(userLikedSongsList.value, updatedLikedSongs))
       return;
 
+    final songForTaste =
+        songToAdd ??
+        (songData?['ytid']?.toString() == normalizedSongId
+            ? Map<String, dynamic>.from(songData!)
+            : _findSongById(userLikedSongsList.value, normalizedSongId)) ??
+        <String, dynamic>{'ytid': normalizedSongId};
+
     userLikedSongsList.value = updatedLikedSongs;
+    tasteProfileService.recordLikeChange(songForTaste, add);
     unawaited(
       addOrUpdateData<List>('user', 'likedSongs', userLikedSongsList.value),
     );
@@ -688,39 +913,72 @@ Map<String, dynamic> getOfflineSongByYtid(String ytid) {
   }
 }
 
-Future<List<String>> getSearchSuggestions(String query) async {
-  // Custom implementation:
+const int _searchSuggestionsCacheMaxEntries = 64;
+const Duration _searchSuggestionsCacheTtl = Duration(minutes: 3);
+final Map<String, ({List<String> suggestions, DateTime cachedAt})>
+_searchSuggestionsCache = {};
 
-  // const baseUrl = 'https://suggestqueries.google.com/complete/search';
-  // final parameters = {
-  //   'client': 'firefox',
-  //   'ds': 'yt',
-  //   'q': query,
-  // };
+@visibleForTesting
+void clearSearchSuggestionsCache() => _searchSuggestionsCache.clear();
 
-  // final uri = Uri.parse(baseUrl).replace(queryParameters: parameters);
+Future<List<String>> getSearchSuggestions(
+  String query, {
+  @visibleForTesting
+  Future<List<String>> Function(String query)? fetchPrimary,
+  @visibleForTesting
+  Future<List<String>> Function(String query)? fetchFallback,
+  @visibleForTesting DateTime Function()? clock,
+}) async {
+  final trimmed = query.trim();
+  if (trimmed.length < 2) return const [];
 
-  // try {
-  //   final response = await http.get(
-  //     uri,
-  //     headers: {
-  //       'User-Agent':
-  //           'Mozilla/5.0 (Windows NT 10.0; rv:96.0) Gecko/20100101 Firefox/96.0',
-  //     },
-  //   );
+  final now = (clock ?? DateTime.now)();
+  final cacheKey = trimmed.toLowerCase();
+  final cached = _searchSuggestionsCache.remove(cacheKey);
+  if (cached != null &&
+      now.difference(cached.cachedAt) < _searchSuggestionsCacheTtl) {
+    _searchSuggestionsCache[cacheKey] = cached;
+    return List<String>.from(cached.suggestions);
+  }
 
-  //   if (response.statusCode == 200) {
-  //     final suggestions = jsonDecode(response.body)[1] as List<dynamic>;
-  //     final suggestionStrings = suggestions.cast<String>().toList();
-  //     return suggestionStrings;
-  //   }
-  // } catch (e, stackTrace) {
-  //   logger.log('Error in getSearchSuggestions:$e\n$stackTrace');
-  // }
+  var rawSuggestions = const <String>[];
+  try {
+    rawSuggestions = await (fetchPrimary != null
+        ? fetchPrimary(trimmed)
+        : ytMusicClient.music.getSearchSuggestions(trimmed));
+  } catch (_) {
+    rawSuggestions = const [];
+  }
 
-  // Built-in implementation:
+  var suggestions = rawSuggestions
+      .map((item) => item.trim())
+      .where((item) => item.isNotEmpty)
+      .toList();
 
-  final suggestions = await ytClient.search.getQuerySuggestions(query);
+  if (suggestions.isEmpty) {
+    try {
+      final fallbackRaw = await (fetchFallback != null
+              ? fetchFallback(trimmed)
+              : ytClient.search.getQuerySuggestions(trimmed))
+          .timeout(const Duration(seconds: 2));
+      suggestions = fallbackRaw
+          .map((item) => item.trim())
+          .where((item) => item.isNotEmpty)
+          .toList();
+    } catch (_) {
+      suggestions = const [];
+    }
+  }
+
+  if (suggestions.isNotEmpty) {
+    if (_searchSuggestionsCache.length >= _searchSuggestionsCacheMaxEntries) {
+      _searchSuggestionsCache.remove(_searchSuggestionsCache.keys.first);
+    }
+    _searchSuggestionsCache[cacheKey] = (
+      suggestions: List<String>.unmodifiable(suggestions),
+      cachedAt: now,
+    );
+  }
 
   return suggestions;
 }
@@ -776,26 +1034,54 @@ Future<List<Map<String, int>>> getSkipSegments(String id) async {
   }
 }
 
-Future<void> getSimilarSong(String songYtId) async {
+Future<List<Map<String, dynamic>>> getSimilarSong(
+  String songYtId, {
+  Set<String> excludeYtIds = const {},
+  bool updateGlobal = true,
+  Map? seedSong,
+}) async {
   try {
-    final song = await ytClient.videos.get(songYtId);
-    final relatedSongs = await ytClient.videos.getRelatedVideos(song) ?? [];
-
-    if (relatedSongs.isNotEmpty) {
-      nextRecommendedSongs = relatedSongs
-          .where((s) => s.duration != null && s.duration!.inMinutes <= 15)
-          .take(30)
-          .map((s) => returnSongLayout(0, s))
-          .toList();
-    } else {
+    final fetched = await _fetchRelatedRadioOrFallback(songYtId);
+    if (fetched.candidates.isEmpty) {
       logger.log('No related songs found for $songYtId');
+      return const [];
     }
+
+    final resolvedSeed = seedSong ??
+        _findSongById(userRecentlyPlayed.value, songYtId) ??
+        _findSongById(userLikedSongsList.value, songYtId);
+    // Keep personal Indian taste filter active unless user explicitly played a Western seed.
+    final enforcePersonalTaste = resolvedSeed == null ||
+        RecommendationEngine.isPreferredPersonalTaste(resolvedSeed);
+
+    final signals = _recommendationSignals();
+    final ranked = RecommendationEngine.rankCandidates(
+      candidates: fetched.candidates,
+      taste: tasteProfileService,
+      excludeYtIds: excludeYtIds,
+      likedYtIds: signals.likedYtIds,
+      likedArtistKeys: signals.likedArtistKeys,
+      preferredKeywords: signals.keywords,
+      seedYtid: songYtId,
+      fromRadio: fetched.usedRadio,
+      enforcePersonalTaste: enforcePersonalTaste,
+    );
+
+    if (updateGlobal && ranked.isNotEmpty) {
+      nextRecommendedSongs = ranked;
+    }
+    logger.log(
+      '[RECO_UPNEXT] seed=$songYtId raw=${fetched.candidates.length} '
+      'picked=${ranked.length} top=[${_summarizeTracks(ranked)}]',
+    );
+    return ranked;
   } catch (e, stackTrace) {
     logger.log(
       'Error while fetching next similar song:',
       error: e,
       stackTrace: stackTrace,
     );
+    return const [];
   }
 }
 
@@ -1474,7 +1760,9 @@ Future<Map<String, dynamic>> fetchNextSongsList(dynamic currentList) async {
   if (currentList == null) return {'songs': [], 'nextPage': null};
   try {
     if (currentList is VideoSearchList) {
-      final VideoSearchList? nextPage = await currentList.nextPage();
+      final nextPage = await currentList
+          .nextPage()
+          .timeout(const Duration(seconds: 8));
       if (nextPage == null) {
         return {'songs': [], 'nextPage': null};
       }
@@ -1494,11 +1782,87 @@ Future<Map<String, dynamic>> fetchNextSongsList(dynamic currentList) async {
 }
 
 Future<List> getQuickPicks() async {
+  if (_hasFreshRecommendationCache(_quickPicksCache, _quickPicksCacheTime)) {
+    return _quickPicksCache;
+  }
+  if (_quickPicksInFlight != null) {
+    return _quickPicksInFlight!;
+  }
+
+  final future = _fetchQuickPicks();
+  _quickPicksInFlight = future;
   try {
-    return await getRecommendedSongs();
+    final result = await future;
+    if (result.isNotEmpty) {
+      _quickPicksCache = result;
+      _quickPicksCacheTime = DateTime.now();
+    }
+    return result;
+  } finally {
+    if (identical(_quickPicksInFlight, future)) {
+      _quickPicksInFlight = null;
+    }
+  }
+}
+
+Future<List> _fetchQuickPicks() async {
+  try {
+    final recommended = await getRecommendedSongs();
+    final recommendedIds = _songIds(recommended);
+
+    final topListened = getTopListenedSongs(limit: 12);
+    final recentMaps = userRecentlyPlayed.value.whereType<Map>().toList();
+    final likedMaps = userLikedSongsList.value.whereType<Map>().toList();
+    var seeds = RecommendationEngine.selectSeeds(
+      recentlyPlayed: [...topListened, ...recentMaps],
+      likedSongs: likedMaps,
+      taste: tasteProfileService,
+      count: 2,
+      excludeYtIds: {...recommendedIds, ..._lastRecommendedSeedIds},
+    );
+    if (seeds.isEmpty) {
+      seeds = RecommendationEngine.selectSeeds(
+        recentlyPlayed: [...topListened, ...recentMaps],
+        likedSongs: likedMaps,
+        taste: tasteProfileService,
+        count: 2,
+        excludeYtIds: recommendedIds,
+      );
+    }
+
+    if (seeds.isEmpty) {
+      return await _getRecommendationsFromMixedSources();
+    }
+
+    final ranked = await _getRecommendationsFromSeedSongs(
+      seeds,
+      excludeYtIds: recommendedIds,
+      extraCandidates: topListened
+          .where((s) {
+            final id = s['ytid']?.toString() ?? '';
+            return id.isNotEmpty &&
+                !recommendedIds.contains(id) &&
+                RecommendationEngine.isPreferredPersonalTaste(s);
+          })
+          .take(6)
+          .map(
+            (s) => Map<String, dynamic>.from(s)..['_recoSourceWeight'] = 2.0,
+          )
+          .toList(),
+    );
+
+    if (ranked.isNotEmpty) {
+      logger.log(
+        '[RECO_HOME] quickPicks seeds=${seeds.map((s) => s['ytid']).toList()} '
+        'excluded=${recommendedIds.length} picked=${ranked.length} '
+        'top=[${_summarizeTracks(ranked)}]',
+      );
+      return ranked;
+    }
+    return recommended;
   } catch (e, stackTrace) {
     logger.log('Error in getQuickPicks', error: e, stackTrace: stackTrace);
-    return [];
+    return _quickPicksCache.isNotEmpty ? _quickPicksCache : [];
   }
 }
 
@@ -1531,9 +1895,10 @@ Future<List> getTrendingSongs() async {
       return _trendingCache;
     }
     final results = await ytClient.search
-        .search('india trending songs')
+        .search('hindi punjabi haryanvi trending songs')
         .timeout(const Duration(seconds: 8));
-    final songs = results.map((video) => returnSongLayout(0, video)).toList();
+    final allSongs = results.map((video) => returnSongLayout(0, video)).toList();
+    final songs = _filterSongsByTaste(allSongs);
     if (songs.isNotEmpty) {
       _trendingCache = songs;
       _trendingCacheTime = DateTime.now();
@@ -1572,28 +1937,35 @@ Future<List> getPopularAlbumsAndSingles() async {
           final thumb = item.thumbnails.isNotEmpty
               ? item.thumbnails.first.url.toString()
               : '';
-          albums.add({
+          final albumItem = <String, dynamic>{
             'ytid': item.id.toString(),
             'title': item.title.replaceAll(RegExp('playlist|full album|audio jukebox', caseSensitive: false), '').trim(),
             'rawTitle': item.title,
             'image': thumb,
             'subtitle': 'Album',
             'isAlbum': true,
-          });
+          };
+          if (RecommendationEngine.isPreferredPersonalTaste(albumItem, strict: false)) {
+            albums.add(albumItem);
+          }
         }
         if (albums.length >= 12) break;
       }
     } catch (_) {}
 
     if (albums.length < 5) {
-      final results = await ytClient.search.search('popular hindi hit album songs');
-      for (final video in results.take(12)) {
+      final results = await ytClient.search.search('popular hindi punjabi hit album songs');
+      for (final video in results.take(16)) {
         final song = returnSongLayout(0, video);
+        if (!RecommendationEngine.isPreferredPersonalTaste(song)) {
+          continue;
+        }
         albums.add({
           ...song,
           'subtitle': 'Single',
           'isAlbum': false,
         });
+        if (albums.length >= 12) break;
       }
     }
 
@@ -1636,14 +2008,17 @@ Future<List> getPopularRadioStations() async {
           final cleanTitle = item.title
               .replaceAll(RegExp('playlist|full album|songs?|jukebox|audio|official', caseSensitive: false), '')
               .trim();
-          radioItems.add({
+          final radioItem = <String, dynamic>{
             'ytid': item.id.toString(),
             'title': cleanTitle.isNotEmpty ? cleanTitle : item.title,
             'rawTitle': item.title,
             'image': thumb,
             'subtitle': 'Popular Radio',
             'isRadio': true,
-          });
+          };
+          if (RecommendationEngine.isPreferredPersonalTaste(radioItem, strict: false)) {
+            radioItems.add(radioItem);
+          }
         }
         if (radioItems.length >= 12) break;
       }
@@ -1726,10 +2101,16 @@ Future<List> getPopularArtistsList() async {
     final dynamicArtists = <String>[];
     if (_trendingCache.isNotEmpty) {
       for (final song in _trendingCache) {
+        if (song is! Map ||
+            !RecommendationEngine.isPreferredPersonalTaste(song)) {
+          continue;
+        }
         final artist = song['artist']?.toString().trim();
         if (artist != null &&
             artist.isNotEmpty &&
             !artist.toLowerCase().contains('various') &&
+            !RecommendationEngine.isBhojpuriContent({'artist': artist}) &&
+            !RecommendationEngine.isExplicitEnglishOrForeignContent({'artist': artist}) &&
             !dynamicArtists.contains(artist)) {
           dynamicArtists.add(artist);
         }
@@ -1784,27 +2165,70 @@ Future<List> getPopularArtistsList() async {
 final Map<String, List> _moodTracksCache = {};
 final Map<String, List> _moodPlaylistsCache = {};
 
+const Map<String, String> _personalMoodTrackQueries = {
+  'Podcasts': 'hindi motivational audio story podcast',
+  'Romance': 'hindi punjabi romantic hit songs',
+  'Feel good': 'hindi punjabi feel good drive songs',
+  'Work out': 'punjabi haryanvi hindi motivational workout songs',
+  'Relax': 'hindi sad slowed and reverb lofi songs',
+  'Energize': 'haryanvi punjabi motivational energetic hit songs',
+  'Commute': 'hindi punjabi haryanvi sad slowed reverb drive songs',
+};
+
+const Map<String, List<String>> _personalMoodPlaylistQueries = {
+  'Commute': [
+    'hindi punjabi long drive songs playlist',
+    'haryanvi hit songs playlist',
+    'hindi sad slowed and reverb songs playlist',
+    'hindi motivational songs playlist',
+  ],
+  'Podcasts': ['hindi motivational speech podcast playlist'],
+  'Romance': ['hindi punjabi romantic love songs playlist'],
+  'Feel good': ['hindi punjabi feel good drive playlist'],
+  'Work out': ['hindi punjabi haryanvi motivational workout playlist'],
+  'Relax': ['hindi sad slowed and reverb lofi playlist'],
+  'Energize': ['haryanvi punjabi high energy hit songs playlist'],
+};
+
+List<Map<String, dynamic>> _filterSongsByTaste(
+  List<Map<String, dynamic>> raw, {
+  bool allowLong = false,
+}) {
+  final strict = raw
+      .where(
+        (s) =>
+            RecommendationEngine.isCleanMusicCandidate(s, allowLong: allowLong) &&
+            RecommendationEngine.isPreferredPersonalTaste(s),
+      )
+      .toList();
+  if (strict.isNotEmpty) return strict;
+  return raw
+      .where(
+        (s) =>
+            RecommendationEngine.isCleanMusicCandidate(s, allowLong: allowLong) &&
+            RecommendationEngine.isPreferredPersonalTaste(s, strict: false),
+      )
+      .toList();
+}
+
 Future<List> getMoodTracks(String mood) async {
   if (_moodTracksCache.containsKey(mood) && _moodTracksCache[mood]!.isNotEmpty) {
     return _moodTracksCache[mood]!;
   }
   try {
-    final query = '$mood songs hits';
+    final query =
+        _personalMoodTrackQueries[mood] ?? 'hindi punjabi $mood songs';
     final searchList = await ytClient.search
         .search(query)
         .timeout(const Duration(seconds: 8));
-    final songs = searchList.take(20).map((video) {
-      return {
-        'ytid': video.id.value,
-        'title': video.title,
-        'artist': video.author,
-        'image': video.thumbnails.standardResUrl,
-        'lowResImage': video.thumbnails.lowResUrl,
-        'highResImage': video.thumbnails.maxResUrl,
-        'duration': video.duration?.inSeconds ?? 0,
-        'isLive': video.isLive,
-      };
-    }).toList();
+    final rawSongs = searchList
+        .take(28)
+        .map((video) => returnSongLayout(0, video))
+        .toList();
+    final songs = _filterSongsByTaste(
+      rawSongs,
+      allowLong: mood == 'Podcasts',
+    ).take(20).toList();
     if (songs.isNotEmpty) {
       _moodTracksCache[mood] = songs;
     }
@@ -1820,32 +2244,102 @@ Future<List> getMoodPlaylists(String mood) async {
     return _moodPlaylistsCache[mood]!;
   }
   try {
-    final query = '$mood playlist';
-    final searchList = await ytClient.search
-        .searchContent(
-          query,
-          filter: TypeFilters.playlist,
-        )
-        .timeout(const Duration(seconds: 8));
-    final playlists = <Map<String, dynamic>>[];
-    for (final item in searchList) {
-      if (item is SearchPlaylist) {
-        final thumb = item.thumbnails.isNotEmpty
-            ? item.thumbnails.first.url.toString()
-            : '';
-        playlists.add({
-          'ytid': item.id.toString(),
-          'title': item.title,
-          'image': thumb,
-          'artist': 'Playlist',
-          'songCount': item.videoCount,
-          'isPlaylist': true,
-        });
+    final queries =
+        _personalMoodPlaylistQueries[mood] ?? ['hindi punjabi $mood playlist'];
+    final searchLists = await Future.wait(
+      queries.map((query) async {
+        try {
+          return await ytClient.search
+              .searchContent(query, filter: TypeFilters.playlist)
+              .timeout(const Duration(seconds: 8));
+        } catch (_) {
+          return <dynamic>[];
+        }
+      }),
+    );
+
+    final perQueryStrict = <List<Map<String, dynamic>>>[];
+    final fallbackNonForeign = <Map<String, dynamic>>[];
+
+    for (final list in searchLists) {
+      final bucket = <Map<String, dynamic>>[];
+      for (final item in list) {
+        if (item is SearchPlaylist) {
+          final thumb = item.thumbnails.isNotEmpty
+              ? item.thumbnails.first.url.toString()
+              : '';
+          if (thumb.isEmpty) continue;
+          final entry = <String, dynamic>{
+            'ytid': item.id.toString(),
+            'title': item.title,
+            'image': thumb,
+            'artist': 'Playlist',
+            'songCount': item.videoCount,
+            'isPlaylist': true,
+          };
+          if (RecommendationEngine.isPreferredPersonalTaste(entry)) {
+            bucket.add(entry);
+          } else if (RecommendationEngine.isPreferredPersonalTaste(
+            entry,
+            strict: false,
+          )) {
+            fallbackNonForeign.add(entry);
+          }
+        }
       }
-      if (playlists.length >= 10) break;
+      perQueryStrict.add(bucket);
     }
+
+    // Round-robin interleave across queries so Commute shows Hindi, Punjabi,
+    // Haryanvi, Sad, Motivational, and Slowed/Reverb together up front.
+    final playlists = <Map<String, dynamic>>[];
+    final seenIds = <String>{};
+    var cursor = 0;
+    while (playlists.length < 10) {
+      var anyMoreInBuckets = false;
+      for (final bucket in perQueryStrict) {
+        if (cursor < bucket.length) {
+          anyMoreInBuckets = true;
+          final candidate = bucket[cursor];
+          final id = candidate['ytid'].toString();
+          if (seenIds.add(id)) {
+            playlists.add(candidate);
+            if (playlists.length >= 10) break;
+          }
+        }
+      }
+      if (!anyMoreInBuckets) break;
+      cursor++;
+    }
+
+    if (playlists.length < 4) {
+      for (final fallback in fallbackNonForeign) {
+        final id = fallback['ytid'].toString();
+        if (seenIds.add(id)) {
+          playlists.add(fallback);
+          if (playlists.length >= 10) break;
+        }
+      }
+    }
+
+    if (playlists.length < 4) {
+      for (final dbItem in await getPersonalCuratedMixPlaylists(limit: 10)) {
+        final id = dbItem['ytid']?.toString() ?? '';
+        if (id.isNotEmpty && seenIds.add(id)) {
+          playlists.add(Map<String, dynamic>.from(dbItem));
+          if (playlists.length >= 10) break;
+        }
+      }
+    }
+
     if (playlists.isNotEmpty) {
       _moodPlaylistsCache[mood] = playlists;
+    }
+    if (mood == 'Commute') {
+      logger.log(
+        '[RECO_COMMUTE] picked=${playlists.length} '
+        'titles=[${playlists.take(6).map((p) => p['title']).join(' | ')}]',
+      );
     }
     return playlists;
   } catch (e, stackTrace) {

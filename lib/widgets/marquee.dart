@@ -20,20 +20,24 @@ class MarqueeWidget extends StatefulWidget {
   State<MarqueeWidget> createState() => _MarqueeWidgetState();
 }
 
-class _MarqueeWidgetState extends State<MarqueeWidget>
-    with SingleTickerProviderStateMixin, AutomaticKeepAliveClientMixin {
+class _MarqueeWidgetState extends State<MarqueeWidget> {
   late ScrollController _scrollController;
   bool _isAnimating = false;
   bool _isDisposed = false;
-
-  @override
-  bool get wantKeepAlive => true;
 
   @override
   void initState() {
     super.initState();
     _scrollController = ScrollController();
     WidgetsBinding.instance.addPostFrameCallback((_) => _startAnimation());
+  }
+
+  @override
+  void didUpdateWidget(covariant MarqueeWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_isAnimating) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _startAnimation());
+    }
   }
 
   @override
@@ -45,7 +49,6 @@ class _MarqueeWidgetState extends State<MarqueeWidget>
 
   @override
   Widget build(BuildContext context) {
-    super.build(context);
     return RepaintBoundary(
       child: SingleChildScrollView(
         scrollDirection: widget.direction,
@@ -59,16 +62,22 @@ class _MarqueeWidgetState extends State<MarqueeWidget>
   }
 
   Future<void> _startAnimation() async {
-    if (_isDisposed || _isAnimating) return;
+    if (_isDisposed || _isAnimating || !mounted || !_scrollController.hasClients) {
+      return;
+    }
+
+    final initialExtent = _scrollController.position.maxScrollExtent;
+    if (initialExtent <= 0) {
+      return;
+    }
 
     _isAnimating = true;
 
-    while (_scrollController.hasClients && !_isDisposed) {
+    while (_scrollController.hasClients && !_isDisposed && mounted) {
       try {
         final extent = _scrollController.position.maxScrollExtent;
         if (extent <= 0) {
-          await Future.delayed(const Duration(seconds: 1));
-          continue;
+          break;
         }
 
         final forwardMs = ((extent / 26.0) * 1000).round().clamp(

@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 
@@ -86,39 +85,33 @@ class _CustomSearchBarState extends State<CustomSearchBar> {
               widget.focusNode.unfocus();
             },
             onChanged: widget.onChanged != null
-                ? (value) async {
+                ? (value) {
                     widget.onChanged!(value);
-                    setState(() {});
                   }
                 : null,
             textInputAction: TextInputAction.search,
             controller: widget.controller,
             focusNode: widget.focusNode,
             trailing: [
-              if (widget.controller.text.isNotEmpty)
-                IconButton(
-                  icon: Icon(
-                    FluentIcons.dismiss_24_regular,
-                    color: colorScheme.onSurfaceVariant,
-                    size: 20,
-                  ),
-                  onPressed: () {
-                    widget.controller.clear();
-                    widget.onChanged?.call('');
-                    setState(() {});
-                  },
-                )
-              else
-                IconButton(
-                  icon: Icon(
-                    FluentIcons.mic_24_regular,
-                    color: colorScheme.onSurfaceVariant,
-                    size: 22,
-                  ),
-                  onPressed: () {
-                    // Voice search placeholder
-                  },
-                ),
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: widget.controller,
+                builder: (_, value, __) {
+                  if (value.text.isEmpty) {
+                    return const SizedBox.shrink();
+                  }
+                  return IconButton(
+                    icon: Icon(
+                      FluentIcons.dismiss_24_regular,
+                      color: colorScheme.onSurfaceVariant,
+                      size: 20,
+                    ),
+                    onPressed: () {
+                      widget.controller.clear();
+                      widget.onChanged?.call('');
+                    },
+                  );
+                },
+              ),
               if (widget.loadingProgressNotifier != null)
                 ValueListenableBuilder<bool>(
                   valueListenable: widget.loadingProgressNotifier!,

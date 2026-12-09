@@ -626,7 +626,8 @@ class _ExpandableUpNextSheetState extends State<_ExpandableUpNextSheet> {
                         final metrics = notification.metrics;
                         if (metrics.axis == Axis.vertical &&
                             metrics.maxScrollExtent > 0 &&
-                            metrics.pixels >= metrics.maxScrollExtent - 180) {
+                            metrics.pixels >= metrics.maxScrollExtent - 180 &&
+                            !audioHandler.isLoadingMoreUpNext.value) {
                           unawaited(
                             audioHandler.loadMoreUpNextSongs(forceAppend: true),
                           );
