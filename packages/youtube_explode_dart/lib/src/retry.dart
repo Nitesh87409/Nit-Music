@@ -10,9 +10,9 @@ final _logger = Logger('YoutubeExplode.Retry');
 /// is 0.
 Future<T> retry<T>(
   YoutubeHttpClient? client,
-  FutureOr<T> Function() function,
-) async {
-  var retryCount = 5;
+  FutureOr<T> Function() function, {
+  int retryCount = 5,
+}) async {
 
   // ignore: literal_only_boolean_expressions
   while (true) {

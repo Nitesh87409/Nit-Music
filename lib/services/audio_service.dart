@@ -54,7 +54,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
       audioLoadConfiguration: const AudioLoadConfiguration(
         androidLoadControl: AndroidLoadControl(
           maxBufferDuration: Duration(seconds: 60),
-          bufferForPlaybackDuration: Duration(milliseconds: 250),
+          bufferForPlaybackDuration: Duration(milliseconds: 150),
           bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 750),
         ),
       ),
@@ -192,6 +192,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
   static const String _recentMediaIdPrefix = 'recent:';
 
   int _activePreloadCount = 0;
+  int _warmUpGeneration = 0;
   final Set<String> _preloadingYtIds = <String>{};
   final Set<String> _preloadedYtIds = <String>{};
   final SongAudioPrebufferCache _prebufferCache = SongAudioPrebufferCache();
@@ -2031,6 +2032,76 @@ class MusifyAudioHandler extends BaseAudioHandler {
     return true;
   }
 
+  /// Warms up stream URLs and prefix audio bytes in background for top visible
+  /// candidate songs (Quick Picks, Search results, Recommendations) so tapping
+  /// starts near-instantly without altering queue or transition safety state.
+  Future<void> warmUpCandidateSongs(
+    List<dynamic> songs, {
+    int urlCount = 4,
+    int prebufferCount = 2,
+  }) async {
+    if (offlineMode.value || songs.isEmpty) return;
+
+    final generation = ++_warmUpGeneration;
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    if (offlineMode.value || generation != _warmUpGeneration) return;
+
+    var warmedUrls = 0;
+    var warmedPrebuffers = 0;
+
+    for (final raw in songs) {
+      if (offlineMode.value || generation != _warmUpGeneration) return;
+      if (warmedUrls >= urlCount && warmedPrebuffers >= prebufferCount) break;
+      if (raw is! Map) continue;
+
+      final song = raw;
+      final ytid = song['ytid']?.toString();
+      if (ytid == null ||
+          ytid.isEmpty ||
+          song['isLive'] == true ||
+          isSongAlreadyOffline(ytid)) {
+        continue;
+      }
+
+      if (warmedUrls < urlCount || warmedPrebuffers < prebufferCount) {
+        warmedUrls++;
+        String? resolvedUrl;
+        try {
+          resolvedUrl = await fetchSongStreamUrl(ytid, false).timeout(
+            const Duration(seconds: 5),
+            onTimeout: () => null,
+          );
+        } catch (_) {
+          resolvedUrl = null;
+        }
+
+        if (offlineMode.value || generation != _warmUpGeneration) return;
+        if (resolvedUrl == null || resolvedUrl.isEmpty) continue;
+        _preloadedYtIds.add(ytid);
+
+        if (warmedPrebuffers < prebufferCount &&
+            _canPrebufferAudio(song) &&
+            !_prebufferedYtIds.contains(ytid) &&
+            !_prebufferCache.hasValidEntry(ytid, resolvedUrl)) {
+          try {
+            final prebuffered = await _prebufferCache.prefetch(
+              ytid,
+              resolvedUrl,
+              headers: _streamRequestHeaders(ytid),
+            );
+            if (prebuffered != null) {
+              _prebufferedYtIds.add(ytid);
+            }
+          } catch (_) {}
+          warmedPrebuffers++;
+        } else if (warmedPrebuffers < prebufferCount &&
+            _prebufferCache.hasValidEntry(ytid, resolvedUrl)) {
+          warmedPrebuffers++;
+        }
+      }
+    }
+  }
+
   Future<void> _playFromQueue(int index) async {
     if (index < 0 || index >= _queueList.length) {
       logger.log('Invalid queue index: $index');
@@ -3168,9 +3239,15 @@ class MusifyAudioHandler extends BaseAudioHandler {
         return false;
       }
 
-      final preFetchedSponsorSegments = sponsorSegmentsFuture != null
+      final isPrebuffered =
+          !playback.isOffline &&
+          !useProxy.value &&
+          _prebufferCache.hasValidEntry(ytid, playback.songUrl);
+      final sponsorTimeout = Duration(milliseconds: isPrebuffered ? 50 : 120);
+      final preFetchedSponsorSegments =
+          (!playback.isOffline && sponsorSegmentsFuture != null)
           ? await sponsorSegmentsFuture.timeout(
-              const Duration(milliseconds: 350),
+              sponsorTimeout,
               onTimeout: () => const <Map<String, int>>[],
             )
           : null;

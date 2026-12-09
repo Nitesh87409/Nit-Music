@@ -131,6 +131,7 @@ Future<StreamManifest?> _fetchManifestForClients(
         songId,
         ytClients: clients,
         requireWatchPage: requireWatchPage,
+        maxRetries: 2,
       )
       .timeout(_manifestTimeout);
 }

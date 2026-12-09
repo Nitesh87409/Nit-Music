@@ -89,7 +89,12 @@ class _HomePageState extends State<HomePage> {
     );
     _recommendedSongsFuture = getRecommendedSongs();
     _trendingSongsFuture = getTrendingSongs();
-    _quickPicksFuture = getQuickPicks();
+    _quickPicksFuture = getQuickPicks()
+      ..then((songs) {
+        if (mounted && songs.isNotEmpty) {
+          unawaited(audioHandler.warmUpCandidateSongs(songs));
+        }
+      });
     _popularAlbumsFuture = getPopularAlbumsAndSingles();
     _popularRadioFuture = getPopularRadioStations();
     _popularArtistsFuture = getPopularArtistsList();
@@ -139,7 +144,18 @@ class _HomePageState extends State<HomePage> {
   void _refreshRecommendedSongs() {
     if (!mounted) return;
     setState(() {
-      _recommendedSongsFuture = getRecommendedSongs();
+      _recommendedSongsFuture = getRecommendedSongs()
+        ..then((songs) {
+          if (mounted && songs.isNotEmpty) {
+            unawaited(
+              audioHandler.warmUpCandidateSongs(
+                songs,
+                urlCount: 3,
+                prebufferCount: 1,
+              ),
+            );
+          }
+        });
     });
   }
 

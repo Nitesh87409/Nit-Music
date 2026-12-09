@@ -705,6 +705,15 @@ class _SearchPageState extends State<SearchPage> {
           _recommendations = results;
           _isLoadingRecommendations = false;
         });
+        if (results.isNotEmpty) {
+          unawaited(
+            audioHandler.warmUpCandidateSongs(
+              results,
+              urlCount: 3,
+              prebufferCount: 1,
+            ),
+          );
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -824,6 +833,15 @@ class _SearchPageState extends State<SearchPage> {
       _albumsSearchResult = results[2];
       _playlistsSearchResult = results[3];
       _rebuildInterleavedOrder();
+      if (_songsSearchResult.isNotEmpty) {
+        unawaited(
+          audioHandler.warmUpCandidateSongs(
+            _songsSearchResult,
+            urlCount: 3,
+            prebufferCount: 1,
+          ),
+        );
+      }
     } catch (e, stackTrace) {
       logger.log(
         'Error while searching online songs',

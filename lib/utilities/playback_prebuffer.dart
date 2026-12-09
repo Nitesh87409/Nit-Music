@@ -52,7 +52,7 @@ int? parseTotalLengthFromContentRange(String? contentRange) {
 /// (default 512 KB) of upcoming songs.
 class SongAudioPrebufferCache {
   SongAudioPrebufferCache({
-    this.maxEntries = 2,
+    this.maxEntries = 4,
     this.prefixByteLimit = 512 * 1024,
     HttpClient Function()? httpClientFactory,
   }) : _httpClientFactory = httpClientFactory ?? HttpClient.new;

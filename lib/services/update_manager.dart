@@ -13,6 +13,8 @@ import 'package:musify/main.dart';
 import 'package:musify/services/data_manager.dart';
 import 'package:musify/services/router_service.dart';
 import 'package:musify/services/settings_manager.dart';
+import 'package:musify/utilities/flutter_bottom_sheet.dart'
+    show popActiveRouteSafely;
 import 'package:musify/widgets/auto_format_text.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
@@ -147,7 +149,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           _isDownloading = false;
         });
       } else {
-        if (mounted) Navigator.pop(context);
+        if (mounted) popActiveRouteSafely(context);
       }
     } catch (e) {
       setState(() {

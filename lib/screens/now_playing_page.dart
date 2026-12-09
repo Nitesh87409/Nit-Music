@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_flip_card/flutter_flip_card.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
+import 'package:musify/utilities/flutter_bottom_sheet.dart'
+    show popActiveRouteSafely;
 import 'package:musify/utilities/formatter.dart';
 import 'package:musify/utilities/palette_cache.dart';
 import 'package:musify/utilities/playlist_dialogs.dart';
@@ -250,7 +252,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                             if (widget.onClose != null) {
                               widget.onClose!();
                             } else {
-                              Navigator.pop(context);
+                              popActiveRouteSafely(context);
                             }
                           } else if (details.primaryVelocity! < -300) {
                             _expandUpNextSheet();
@@ -322,7 +324,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
               shape: const CircleBorder(),
               padding: const EdgeInsets.all(12),
             ),
-            onPressed: widget.onClose ?? () => Navigator.pop(context),
+            onPressed:
+                widget.onClose ?? () => popActiveRouteSafely(context),
           ),
           NowPlayingOptionsMenu(
             audioId: metadata.extras?['ytid'],

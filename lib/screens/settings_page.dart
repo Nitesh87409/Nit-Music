@@ -528,7 +528,7 @@ class SettingsPage extends StatelessWidget {
                   useSystemColor: false,
                 );
                 showToast(context, context.l10n!.accentChangeMsg);
-                Navigator.pop(context);
+                popActiveRouteSafely(context);
               },
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
@@ -584,7 +584,7 @@ class SettingsPage extends StatelessWidget {
             () {
               addOrUpdateData<int>('settings', 'themeIndex', mode.index);
               Musify.updateAppState(context, newThemeMode: mode);
-              Navigator.pop(context);
+              popActiveRouteSafely(context);
             },
             themeMode == mode,
             icon: modeIcons[mode.index],
@@ -623,7 +623,7 @@ class SettingsPage extends StatelessWidget {
               addOrUpdateData<String>('settings', 'audioQuality', quality);
               audioQualitySetting.value = quality;
               showToast(context, context.l10n!.audioQualityMsg);
-              Navigator.pop(context);
+              popActiveRouteSafely(context);
             },
             audioQualitySetting.value == quality,
             icon: qualityIcons[index],
@@ -679,7 +679,7 @@ class SettingsPage extends StatelessWidget {
               );
               downloadNetworkPreference.value = option.value;
               showToast(sheetContext, sheetContext.l10n!.settingChangedMsg);
-              Navigator.pop(sheetContext);
+              popActiveRouteSafely(sheetContext);
             },
             downloadNetworkPreference.value == option.value,
             icon: option.icon,
@@ -768,52 +768,54 @@ class SettingsPage extends StatelessWidget {
   void _showShakeSensitivityPicker(BuildContext context) {
     showCustomBottomSheet(
       context,
-      ListView(
-        shrinkWrap: true,
-        children: [
-          RadioListTile<String>(
-            title: const Text('Low (Hard Shake)'),
-            value: 'low',
-            groupValue: shakeToSkipSensitivity.value,
-            onChanged: (value) {
-              addOrUpdateData<String>(
-                'settings',
-                'shakeToSkipSensitivity',
-                value!,
-              );
-              shakeToSkipSensitivity.value = value;
-              Navigator.pop(context);
-            },
-          ),
-          RadioListTile<String>(
-            title: const Text('Medium (Normal)'),
-            value: 'medium',
-            groupValue: shakeToSkipSensitivity.value,
-            onChanged: (value) {
-              addOrUpdateData<String>(
-                'settings',
-                'shakeToSkipSensitivity',
-                value!,
-              );
-              shakeToSkipSensitivity.value = value;
-              Navigator.pop(context);
-            },
-          ),
-          RadioListTile<String>(
-            title: const Text('High (Light Shake)'),
-            value: 'high',
-            groupValue: shakeToSkipSensitivity.value,
-            onChanged: (value) {
-              addOrUpdateData<String>(
-                'settings',
-                'shakeToSkipSensitivity',
-                value!,
-              );
-              shakeToSkipSensitivity.value = value;
-              Navigator.pop(context);
-            },
-          ),
-        ],
+      Builder(
+        builder: (sheetContext) => ListView(
+          shrinkWrap: true,
+          children: [
+            RadioListTile<String>(
+              title: const Text('Low (Hard Shake)'),
+              value: 'low',
+              groupValue: shakeToSkipSensitivity.value,
+              onChanged: (value) {
+                addOrUpdateData<String>(
+                  'settings',
+                  'shakeToSkipSensitivity',
+                  value!,
+                );
+                shakeToSkipSensitivity.value = value;
+                popActiveRouteSafely(sheetContext);
+              },
+            ),
+            RadioListTile<String>(
+              title: const Text('Medium (Normal)'),
+              value: 'medium',
+              groupValue: shakeToSkipSensitivity.value,
+              onChanged: (value) {
+                addOrUpdateData<String>(
+                  'settings',
+                  'shakeToSkipSensitivity',
+                  value!,
+                );
+                shakeToSkipSensitivity.value = value;
+                popActiveRouteSafely(sheetContext);
+              },
+            ),
+            RadioListTile<String>(
+              title: const Text('High (Light Shake)'),
+              value: 'high',
+              groupValue: shakeToSkipSensitivity.value,
+              onChanged: (value) {
+                addOrUpdateData<String>(
+                  'settings',
+                  'shakeToSkipSensitivity',
+                  value!,
+                );
+                shakeToSkipSensitivity.value = value;
+                popActiveRouteSafely(sheetContext);
+              },
+            ),
+          ],
+        ),
       ),
     );
   }

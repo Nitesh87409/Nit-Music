@@ -461,5 +461,10 @@ void main() {
         isTrue,
       );
     });
+
+    test('SongAudioPrebufferCache retains up to 4 candidates by default', () {
+      final cache = SongAudioPrebufferCache();
+      expect(cache.maxEntries, 4);
+    });
   });
 }

@@ -13,6 +13,8 @@ import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/app_utils.dart';
 import 'package:musify/utilities/formatter.dart';
+import 'package:musify/utilities/flutter_bottom_sheet.dart'
+    show popActiveRouteSafely;
 import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/utilities/playlist_utils.dart';
 import 'package:musify/utilities/song_filtering.dart';
@@ -315,7 +317,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
                       elevation: 0,
                       leading: IconButton(
                         icon: const Icon(FluentIcons.arrow_left_24_regular),
-                        onPressed: () => Navigator.pop(context),
+                        onPressed: () => popActiveRouteSafely(context),
                       ),
                     ),
                     const Expanded(child: Spinner()),
@@ -336,8 +338,10 @@ class _PlaylistPageState extends State<PlaylistPage> {
                       elevation: 0,
                       leading: IconButton(
                         icon: const Icon(FluentIcons.arrow_left_24_regular),
-                        onPressed: () =>
-                            Navigator.pop(context, widget.playlistData == _playlist),
+                        onPressed: () => popActiveRouteSafely(
+                          context,
+                          widget.playlistData == _playlist,
+                        ),
                         tooltip: context.l10n!.back,
                       ),
                       actions: [
